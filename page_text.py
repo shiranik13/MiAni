@@ -1,31 +1,46 @@
 """Fetch public search-result pages and rank passages for the answer model."""
 import asyncio
 import logging
-import math
 import re
-import unicodedata
 from collections import Counter
 
 import httpx
 import trafilatura
+from retrieval import tokens as words, name_quality, contains_phrase, bm25_scores, STRONG_NAME
 
 log = logging.getLogger("miani.retrieval")
 
 
-def words(text):
-    text = unicodedata.normalize("NFKD", text.casefold())
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    return re.findall(r"[^\W_]+", text)
-
-
 def passages(text):
-    # Balance chunks so a short tail does not become a separate passage.
-    parts = text.split()
-    if not parts:
-        return []
-    size = math.ceil(len(parts) / math.ceil(len(parts) / 150))
-    chunks = [parts[i:i + size] for i in range(0, len(parts), size)]
-    return [" ".join(chunk) for chunk in chunks if chunk]
+    """Pack complete sentences; overlap to preserve names/context at boundaries.
+
+    Lecture 1 slide 47 motivates text units; 150 words and overlap are app choices.
+    Very long unpunctuated sentences use bounded overlapping word windows.
+    """
+    text = re.sub(r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", "[…]", text, flags=re.I)
+    text = re.sub(r"(?<!\w)(?:\+?\d[ .()-]*){9,15}(?!\w)", "[…]", text)
+    sentences = re.split(r"(?<=[.!?。！？])\s+|\n\s*\n", text.strip())
+    units = []
+    for sentence in sentences:
+        parts = sentence.split()
+        if len(parts) <= 150:
+            if parts:
+                units.append(" ".join(parts))
+        else:
+            for start in range(0, len(parts), 130):
+                units.append(" ".join(parts[start:start + 150]))
+                if start + 150 >= len(parts):
+                    break
+    chunks, current = [], []
+    for unit in units:
+        if current and sum(len(s.split()) for s in current) + len(unit.split()) > 150:
+            chunks.append(" ".join(current))
+            previous = current[-1]
+            current = [previous] if len(previous.split()) + len(unit.split()) <= 150 else []
+        current.append(unit)
+    if current:
+        chunks.append(" ".join(current))
+    return list(dict.fromkeys(chunks))
 
 
 def fetch_passages(sources):
@@ -54,28 +69,32 @@ def fetch_passages(sources):
     return asyncio.run(fetch_all())
 
 
-def rank_passages(pages, query, limit=8):
-    items = [(source_id, text, Counter(words(text))) for source_id, chunks in pages.items() for text in chunks]
-    if not items:
-        return []
-    terms = set(words(query))
-    df = Counter(term for _, _, counts in items for term in terms.intersection(counts))
-    average = sum(sum(counts.values()) for _, _, counts in items) / len(items) or 1
-
-    def score(item):
-        _, _, counts = item
-        length = sum(counts.values())
-        norm = 1.2 * (0.25 + 0.75 * length / average)
-        return sum(math.log1p((len(items) - df[t] + 0.5) / (df[t] + 0.5))
-                   * 2.2 * counts[t] / (counts[t] + norm) for t in terms if counts[t])
-
-    ranked = sorted(items, key=score, reverse=True)
-    # Reserve one passage for each source before filling the remaining slots.
-    first, rest, seen = [], [], set()
-    for source_id, text, _ in ranked:
-        if source_id in seen:
-            rest.append((source_id, text))
-        else:
-            seen.add(source_id)
-            first.append((source_id, text))
-    return (first + rest)[:limit]
+def rank_passages(pages, query, limit=8, *, names=None, hints=()):
+    items = [(sid, text) for sid, chunks in pages.items() for text in chunks]
+    scores = bm25_scores([text for _, text in items], query)
+    name_tokens = [words(name) for name in names or ()]
+    hint_tokens = [words(hint) for hint in hints]
+    ranked, seen = [], set()
+    for (sid, text), score in zip(items, scores):
+        tokens = words(text)
+        if name_tokens:
+            if max(name_quality(tokens, name) for name in name_tokens) < STRONG_NAME:
+                continue
+            if not all(contains_phrase(tokens, hint) for hint in hint_tokens):
+                continue
+        elif not set(tokens).intersection(words(query)):
+            continue
+        key = tuple(tokens)
+        if key in seen:
+            continue
+        seen.add(key)
+        ranked.append((sid, text, score))
+    ranked.sort(key=lambda item: -item[2])
+    chosen, counts = [], Counter()
+    for sid, text, _ in ranked:
+        if counts[sid] < 3:
+            chosen.append((sid, text))
+            counts[sid] += 1
+        if len(chosen) >= limit:
+            break
+    return chosen

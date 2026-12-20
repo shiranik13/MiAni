@@ -70,6 +70,9 @@ legend { margin-block-end: 8px; }
 .summary-block .answer-lead { margin: 0; font-size: clamp(1.12rem, 2.5vw, 1.35rem); font-weight: 650; }
 .summary-block .answer-note { color: var(--muted); font-size: .82rem; margin-block-start: 12px; }
 .source-details { border-top: 1px solid var(--line); }
+.claim-evidence { margin-block: 8px 16px; color: var(--muted); font-size: .88rem; }
+.claim-evidence summary { cursor: pointer; color: var(--green-dark); }
+.claim-evidence blockquote { margin: 8px 0; padding: 10px 14px; border-inline-start: 3px solid var(--line); background: #f6faf8; border-radius: 6px; line-height: 1.65; overflow-wrap: anywhere; }
 .source-details summary { cursor: pointer; color: var(--green-dark); display: list-item; padding-block: 12px 6px; font-weight: 700; }
 .source-details[open] summary { margin-block-end: 8px; }
 .sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }

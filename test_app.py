@@ -24,7 +24,7 @@ class SearchTests(unittest.TestCase):
     def test_ranking_prioritizes_context_and_keeps_weak_matches_when_sparse(self):
         request = SearchRequest(name="Dana Cohen", affiliation="Northern University")
         ranked = rank_sources(request, [self.same_name, self.unrelated, self.match])
-        self.assertEqual([source.url for source in ranked], [self.match.url, self.same_name.url, self.unrelated.url])
+        self.assertEqual([source.url for source in ranked], [self.match.url, self.same_name.url])
         self.assertEqual(ranked[0].matched_hints, ["Northern University"])
 
     def test_terms_in_every_candidate_have_zero_idf_and_preserve_search_order(self):
@@ -34,13 +34,13 @@ class SearchTests(unittest.TestCase):
         ranked = rank_sources(request, [first, repeated])
         self.assertEqual([source.url for source in ranked], [first.url, repeated.url])
 
-    def test_partial_context_can_generate(self):
+    def test_missing_context_does_not_generate(self):
         with (patch("app.search_web", return_value=[self.same_name]),
               patch("app.fetch_passages", return_value={1: [self.same_name.snippet]}),
               patch("app.compose_answer", return_value=[]) as generate):
             result = self.client.post("/api/search", json={"name": "Dana Cohen", "affiliation": "Northern University"})
         self.assertEqual(result.json()["status"], "weak_match")
-        generate.assert_called_once()
+        generate.assert_not_called()
 
     def test_summary_receives_partial_context_sources(self):
         with (
@@ -85,9 +85,9 @@ class SearchTests(unittest.TestCase):
         chunks = passages(" ".join(["word"] * 260))
         self.assertTrue(all(100 <= len(chunk.split()) <= 150 for chunk in chunks))
         ranked = rank_passages({1: ["unrelated text"], 2: ["Dana Cohen teaches at university"]}, "Dana Cohen")
-        self.assertEqual([sid for sid, _ in ranked], [2, 1])
+        self.assertEqual([sid for sid, _ in ranked], [2])
 
-    def test_search_retries_and_limits_domain_duplicates(self):
+    def test_search_retries_and_preserves_candidates_for_ranking(self):
         from ddgs.exceptions import DDGSException
         from app import search_web
         hits = [{"href": f"https://example.org/{n}?utm_source=test", "title": "Dana Cohen",
@@ -99,14 +99,14 @@ class SearchTests(unittest.TestCase):
               patch("app.time.sleep")):
             ddgs.return_value.__enter__.return_value = search
             results = search_web(SearchRequest(name="Dana Cohen"))
-        self.assertEqual(len(results), 3)
-        self.assertEqual(sum(s.domain == "example.org" for s in results), 2)
+        self.assertEqual(len(results), 4)
+        self.assertEqual(sum(s.domain == "example.org" for s in results), 3)
         self.assertEqual(search.text.call_args_list[0].kwargs["max_results"], 15)
 
     def test_passage_citations_map_back_to_source_ids(self):
         from app import compose_answer
         finding = SimpleNamespace(sentence="Dana Cohen teaches.",
-                                  citations=[SimpleNamespace(source_id=2)])
+                                  citations=[SimpleNamespace(source_id=2, evidence="second passage")])
         sources = [self.match.model_copy(update={"id": 1}), self.same_name.model_copy(update={"id": 2})]
         with patch("app.write_answer", return_value=[finding]):
             claims = compose_answer(SearchRequest(name="Dana Cohen"), sources,
@@ -130,7 +130,9 @@ class SearchTests(unittest.TestCase):
                 valid,
             ],
         })}}]}
-        with patch("response_writer.httpx.post", return_value=response):
+        verified = Mock()
+        verified.json.return_value = {"choices": [{"message": {"content": '{"supported":[1]}'}}]}
+        with patch("response_writer.httpx.post", side_effect=[response, verified]):
             answer = write_answer(
                 "דנה כהן",
                 [

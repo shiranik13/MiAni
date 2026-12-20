@@ -1,6 +1,5 @@
 import html
 import logging
-import math
 import os
 import re
 import time
@@ -18,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from response_writer import english_name, write_answer
 from page_text import fetch_passages, rank_passages
+from retrieval import tokens, contains_phrase, name_quality, bm25_scores, STRONG_NAME
 
 
 FRONTEND = Path(__file__).resolve().parent / "frontend" / "dist"
@@ -26,8 +26,6 @@ MODEL_NAME = os.getenv("MODEL_NAME", "qwen-local")
 SEARCH_BACKEND = os.getenv("SEARCH_BACKEND", "auto")
 EMAIL = re.compile(r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", re.I)
 PHONE = re.compile(r"(?<!\w)(?:\+?\d[ .()-]*){9,15}(?!\w)")
-BM25_K1 = 1.2
-BM25_B = 0.75
 log = logging.getLogger("miani.retrieval")
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -73,23 +71,19 @@ class Source(BaseModel):
     matched_hints: list[str] = Field(default_factory=list)
     name_match: float = 0
     score: float = 0
+    summary_eligible: bool = False
+
+
+class Evidence(BaseModel):
+    source_id: int
+    passage_id: int
+    quote: str
 
 
 class Claim(BaseModel):
     text: str = Field(min_length=1, max_length=260)
     source_ids: list[int] = Field(min_length=1, max_length=3)
-
-
-def tokens(value: str) -> list[str]:
-    normalized = unicodedata.normalize("NFKD", value.casefold())
-    normalized = "".join(c for c in normalized if not unicodedata.combining(c))
-    return re.findall(r"[^\W_]+", normalized, flags=re.UNICODE)
-
-
-def contains_phrase(content: list[str], query: list[str]) -> bool:
-    return bool(query) and any(
-        content[i : i + len(query)] == query for i in range(len(content) - len(query) + 1)
-    )
+    evidence: list[Evidence] = Field(default_factory=list)
 
 
 def canonical_url(url: str) -> str:
@@ -99,43 +93,18 @@ def canonical_url(url: str) -> str:
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path or "/", urlencode(query), ""))
 
 
-def name_quality(words: list[str], name: list[str]) -> float:
-    if not name:
-        return 0
-    if contains_phrase(words, name):
-        return 1
-    if contains_phrase(words, list(reversed(name))):
-        return 0.9
-
-    def matches(word, target):
-        return word == target or (bool(re.search(r"[א-ת]", target))
-                                  and any(word == prefix + target for prefix in "הובלמשכ"))
-
-    best = 0.0
-    for order in (name, list(reversed(name))):
-        for start, word in enumerate(words):
-            if not matches(word, order[0]):
-                continue
-            pos = start
-            for target in order[1:]:
-                pos = next((i for i in range(pos + 1, min(len(words), pos + 4))
-                            if matches(words[i], target)), -1)
-                if pos < 0:
-                    break
-            if pos >= 0:
-                best = max(best, 0.8 if pos - start == len(order) - 1 else 0.45)
-    return best
-
-
 def diversify(sources: list[Source], limit: int = 5) -> list[Source]:
-    first, rest, domains = [], [], set()
+    """Preserve relevance order; cap each website only after scoring."""
+    counts = Counter()
+    chosen = []
     for source in sources:
-        if source.domain in domains:
-            rest.append(source)
-        else:
-            domains.add(source.domain)
-            first.append(source)
-    return (first + rest)[:limit]
+        if counts[source.domain] >= 2:
+            continue
+        chosen.append(source)
+        counts[source.domain] += 1
+        if len(chosen) >= limit:
+            break
+    return chosen
 
 
 def clean_text(value: str, limit: int) -> str:
@@ -180,13 +149,22 @@ def search_web(request: SearchRequest, translated: str = "") -> list[Source]:
     raw_count = 0
     dedup_count = 0
     successes = 0
+    started = time.monotonic()
+    attempts = 0
+    query_limit = 8
+    time_budget = 20
 
     def collect(search, queries):
-        nonlocal raw_count, dedup_count, successes
+        nonlocal raw_count, dedup_count, successes, attempts
         for index, query in enumerate(queries, 1):
+            if attempts >= query_limit or time.monotonic() - started >= time_budget:
+                break
             region = "il-he" if re.search(r"[א-ת]", query) else "us-en"
             hits = None
             for attempt in range(2):
+                if attempts >= query_limit or time.monotonic() - started >= time_budget:
+                    break
+                attempts += 1
                 try:
                     hits = list(search.text(query, max_results=15, region=region, backend=SEARCH_BACKEND))
                     break
@@ -209,7 +187,7 @@ def search_web(request: SearchRequest, translated: str = "") -> list[Source]:
                         found[key] = source.model_copy(update={"url": key})
             dedup_count = len(found)
 
-    with DDGS(timeout=5) as search:
+    with DDGS(timeout=3) as search:
         collect(search, search_queries(request, translated))
         names = [tokens(n) for n in (request.name, request.alias, translated) if n]
         domains = {s.domain for s in found.values() if any(
@@ -219,14 +197,9 @@ def search_web(request: SearchRequest, translated: str = "") -> list[Source]:
                      for suffix in (("ראיון", "חדשות", "אתר רשמי") if re.search(r"[א-ת]", name)
                                     else ("interview", "news", "official site"))]
             collect(search, [q for q in extra if q not in search_queries(request, translated)])
-    counts = Counter()
-    results = []
-    for source in found.values():
-        if counts[source.domain] < 2:
-            counts[source.domain] += 1
-            results.append(source)
-    log.info("retrieval after_ddgs=%s after_url_dedup=%s after_domain_cap=%s domains=%s",
-             raw_count, dedup_count, len(results), len(counts))
+    results = list(found.values())
+    log.info("retrieval after_ddgs=%s after_url_dedup=%s elapsed=%.2f attempts=%s",
+             raw_count, dedup_count, time.monotonic() - started, attempts)
     if not found and not raw_count:
         log.warning("DDGS returned no results across all queries")
     if not successes:
@@ -235,42 +208,24 @@ def search_web(request: SearchRequest, translated: str = "") -> list[Source]:
 
 
 def rank_sources(request: SearchRequest, sources: list[Source], translated: str = "") -> list[Source]:
-    names = [tokens(name) for name in (request.name, request.alias, translated) if name]
-    # Translated names are available on retrieved hits through their matching text.
+    names = [tokens(n) for n in (request.name, request.alias, translated) if n]
     hints = [(hint, tokens(hint)) for hint in (request.affiliation, request.field) if hint]
-    terms = {word for phrase in names for word in phrase}
-    terms.update(word for _, phrase in hints for word in phrase)
-    candidates = []
-    df = Counter()
-    for source in sources:
+    query = " ".join((request.name, request.alias, translated, request.affiliation, request.field))
+    scores = bm25_scores([f"{s.title} {s.snippet}" for s in sources], query)
+    ranked = []
+    for source, bm25 in zip(sources, scores):
         title, snippet = tokens(source.title), tokens(source.snippet)
         quality = max((name_quality(words, name) for words in (title, snippet) for name in names), default=0)
+        if not quality:
+            continue
         matched = [hint for hint, phrase in hints if contains_phrase(title, phrase) or contains_phrase(snippet, phrase)]
-        freq = Counter(title + snippet)
-        df.update(terms.intersection(freq))
-        candidates.append((source.model_copy(update={"matched_hints": matched, "name_match": quality}), freq, len(title + snippet)))
-    strong = sum(source.name_match >= 0.8 for source, _, _ in candidates)
-    if strong >= 5:
-        candidates = [item for item in candidates if item[0].name_match >= 0.8]
-    log.info("after_name_filter=%s strong_names=%s", len(candidates), strong)
-    if not candidates:
-        return []
-    count = len(sources)
-    avg_length = sum(len(tokens(s.title)) + len(tokens(s.snippet)) for s in sources) / count or 1
-    idf = {term: math.log(count / freq) for term, freq in df.items()}
-
-    def score(item):
-        source, freq, length = item
-        norm = BM25_K1 * ((1 - BM25_B) + BM25_B * length / avg_length)
-        bm25 = sum(weight * ((BM25_K1 + 1) * freq[term]) / (freq[term] + norm)
-                   for term, weight in idf.items() if freq[term])
-        penalty = 0 if source.name_match >= 0.8 else 3 if source.name_match else 8
-        return bm25 + 3 * len(source.matched_hints) + source.name_match - penalty
-
-    ranked = [source.model_copy(update={"score": score(item)}) for item in candidates for source in [item[0]]]
-    ranked.sort(key=lambda s: -s.score)
-    log.info("after_context_ranking=%s with_context=%s", len(ranked), sum(bool(s.matched_hints) for s in ranked))
-    return [source.model_copy(update={"id": i}) for i, source in enumerate(diversify(ranked, 5), 1)]
+        eligible = quality >= STRONG_NAME and len(matched) == len(hints)
+        score = bm25 + 3 * len(matched) + quality
+        ranked.append(source.model_copy(update={"score": score, "name_match": quality,
+                                               "matched_hints": matched, "summary_eligible": eligible}))
+    ranked.sort(key=lambda s: (not s.summary_eligible, -s.score))
+    log.info("after_name_filter=%s eligible=%s", len(ranked), sum(s.summary_eligible for s in ranked))
+    return [s.model_copy(update={"id": i}) for i, s in enumerate(diversify(ranked, 5), 1)]
 
 
 def compose_answer(request: SearchRequest, sources: list[Source], passages: list[tuple[int, str]]) -> list[Claim] | None:
@@ -286,6 +241,8 @@ def compose_answer(request: SearchRequest, sources: list[Source], passages: list
         Claim(
             text=clean_text(finding.sentence, 260),
             source_ids=list(dict.fromkeys(passage_sources[citation.source_id] for citation in finding.citations)),
+            evidence=[Evidence(source_id=passage_sources[c.source_id], passage_id=c.source_id,
+                               quote=clean_text(c.evidence, 430)) for c in finding.citations],
         )
         for finding in findings
     ]
@@ -315,18 +272,24 @@ def run_search(request: SearchRequest, response: Response) -> dict:
         return {"status": "empty", "sources": [], "claims": []}
     hint_count = sum(bool(hint) for hint in (request.affiliation, request.field))
     pages = fetch_passages(sources)
-    passages = rank_passages(pages, " ".join((request.name, request.alias, translated, request.affiliation, request.field)))
+    # Recheck identity/context in the actual passage, not a distant page title.
+    names = [n for n in (request.name, request.alias, translated) if n]
+    hints = [h for h in (request.affiliation, request.field) if h]
+    selected = rank_passages(pages, " ".join((*names, *hints)), names=names, hints=hints)
+    eligible_ids = {sid for sid, _ in selected}
+    sources = [s.model_copy(update={"summary_eligible": s.id in eligible_ids}) for s in sources]
     best = {}
-    for source_id, text in passages:
+    for source_id, text in selected:
         best.setdefault(source_id, text)
-    sources = [source.model_copy(update={"snippet": best.get(source.id, source.snippet)}) for source in sources]
-    log.info("after_context_filter=%s sent_to_model=%s domains=%s passages=%s",
-             len(sources), len({sid for sid, _ in passages}), len({s.domain for s in sources}), len(passages))
-    claims = compose_answer(request, sources, passages) if passages else []
-    weak = hint_count > 0 and not any(source.matched_hints for source in sources)
+    sources = [s.model_copy(update={"snippet": clean_text(best.get(s.id, s.snippet), 1400)}) for s in sources]
+    log.info("sent_to_model=%s passages=%s", len(eligible_ids), len(selected))
+    claims = compose_answer(request, sources, selected) if selected else []
+    weak = any(not source.summary_eligible for source in sources)
     return {
         "status": "model_unavailable" if claims is None else "summarized" if claims else "weak_match" if weak else "no_summary",
         "name_only": hint_count == 0,
+        "weak_match": weak,
+        "search_limited": True,
         "sources": sources,
         "claims": claims or [],
         "source_count": len(sources),
