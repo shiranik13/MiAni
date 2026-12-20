@@ -23,6 +23,13 @@ class SearchTests(unittest.TestCase):
         self.assertEqual([source.url for source in ranked], [self.match.url, self.same_name.url])
         self.assertEqual(ranked[0].matched_hints, ["Northern University"])
 
+    def test_terms_in_every_candidate_have_zero_idf_and_preserve_search_order(self):
+        request = SearchRequest(name="דנה כהן", field="היסטוריה")
+        first = sample("דנה כהן", "first", "דנה כהן מרצה באוניברסיטה")
+        repeated = sample("דנה כהן", "second", "דנה כהן דנה כהן")
+        ranked = rank_sources(request, [first, repeated])
+        self.assertEqual([source.url for source in ranked], [first.url, repeated.url])
+
     def test_weak_match_does_not_generate(self):
         with patch("app.search_web", return_value=[self.same_name]), patch("app.generate_summary") as generate:
             result = self.client.post("/api/search", json={"name": "Dana Cohen", "affiliation": "Northern University"})
