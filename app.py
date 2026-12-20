@@ -23,6 +23,8 @@ MODEL_NAME = os.getenv("MODEL_NAME", "qwen-local")
 SEARCH_BACKEND = os.getenv("SEARCH_BACKEND", "auto")
 EMAIL = re.compile(r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", re.I)
 PHONE = re.compile(r"(?<!\w)(?:\+?\d[ .()-]*){9,15}(?!\w)")
+BM25_K1 = 1.2
+BM25_B = 0.75
 
 app = FastAPI(title="MiAni")
 app.mount("/static", StaticFiles(directory=FRONTEND / "static", check_dir=False), name="static")
@@ -76,8 +78,7 @@ def tokens(value: str) -> list[str]:
     return re.findall(r"[^\W_]+", normalized, flags=re.UNICODE)
 
 
-def contains_phrase(content: list[str], value: str) -> bool:
-    query = tokens(value)
+def contains_phrase(content: list[str], query: list[str]) -> bool:
     return bool(query) and any(
         content[i : i + len(query)] == query for i in range(len(content) - len(query) + 1)
     )
@@ -146,40 +147,43 @@ def search_web(request: SearchRequest) -> list[Source]:
 
 
 def rank_sources(request: SearchRequest, sources: list[Source]) -> list[Source]:
-    # Keep exact name mentions, then use BM25 and extra weight for explicit context matches.
+    names = [tokens(name) for name in (request.name, request.alias) if name]
+    hints = [(hint, tokens(hint)) for hint in (request.affiliation, request.field) if hint]
+    terms = {word for phrase in names for word in phrase}
+    terms.update(word for _, phrase in hints for word in phrase)
+
     candidates = []
-    hints = [hint for hint in (request.affiliation, request.field) if hint]
+    document_frequency = Counter()
     for source in sources:
         title_words = tokens(source.title)
         snippet_words = tokens(source.snippet)
         if not any(
             contains_phrase(words, name)
             for words in (title_words, snippet_words)
-            for name in (request.name, request.alias)
+            for name in names
         ):
             continue
         words = title_words + snippet_words
-        source.matched_hints = [
-            hint for hint in hints
-            if contains_phrase(title_words, hint) or contains_phrase(snippet_words, hint)
+        matched_hints = [
+            hint for hint, phrase in hints
+            if contains_phrase(title_words, phrase) or contains_phrase(snippet_words, phrase)
         ]
-        candidates.append((source, Counter(words), len(words)))
+        frequencies = Counter(words)
+        document_frequency.update(terms.intersection(frequencies))
+        candidates.append((source.model_copy(update={"matched_hints": matched_hints}), frequencies, len(words)))
     if not candidates:
         return []
 
-    terms = set(tokens(" ".join([request.name, request.alias, *hints])))
     count = len(candidates)
     avg_length = sum(length for _, _, length in candidates) / count
-    idf = {}
-    for term in terms:
-        docs = sum(term in frequencies for _, frequencies, _ in candidates)
-        idf[term] = math.log(1 + (count - docs + 0.5) / (docs + 0.5))
+    # Lecture 4, slide 24 uses log(N / df). Terms absent from every candidate contribute zero.
+    idf = {term: math.log(count / docs) for term, docs in document_frequency.items()}
 
     def score(item: tuple[Source, Counter, int]) -> float:
         source, frequencies, length = item
-        norm = 1.2 * (0.25 + 0.75 * length / avg_length)
+        norm = BM25_K1 * ((1 - BM25_B) + BM25_B * length / avg_length)
         bm25 = sum(
-            weight * (2.2 * frequencies[term]) / (frequencies[term] + norm)
+            weight * ((BM25_K1 + 1) * frequencies[term]) / (frequencies[term] + norm)
             for term, weight in idf.items()
         )
         return 3 * len(source.matched_hints) + bm25
