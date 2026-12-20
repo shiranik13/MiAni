@@ -118,12 +118,9 @@ export default function App() {
             }`}
           >
             <div className="mx-auto max-w-[640px] text-center">
-              <motion.h1
+              <h1
                 id="headline"
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.45, ease: EASE }}
-                className={`font-display font-bold leading-[1.08] tracking-[-0.02em] text-[var(--color-ink)] transition-all duration-300 ${
+                className={`font-display font-bold leading-[1.08] tracking-[-0.02em] text-[var(--color-ink)] transition-[font-size] duration-200 ${
                   isIdle
                     ? 'text-[clamp(2.5rem,5.4vw,3.9rem)]'
                     : 'text-[clamp(1.9rem,3.4vw,2.5rem)]'
@@ -132,7 +129,7 @@ export default function App() {
               >
                 מה מופיע עליכם{' '}
                 <span className="text-[var(--color-lapis)]">ברשת?</span>
-              </motion.h1>
+              </h1>
 
               {isIdle && (
                 <motion.p
