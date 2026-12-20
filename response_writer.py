@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 from functools import lru_cache
@@ -26,7 +27,35 @@ class DraftFinding(BaseModel):
 
 
 class DraftAnswer(BaseModel):
-    findings: list[DraftFinding] = Field(max_length=2)
+    findings: list[DraftFinding] = Field(max_length=5)
+
+
+def english_name(name: str, model_url: str, model_name: str) -> str:
+    """Transliterate the supplied name for search; never infer an identity."""
+    key = os.getenv("GROQ_API_KEY", "").strip()
+    url = GROQ_CHAT_URL if key else f"{model_url}/chat/completions"
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    payload = {
+        "model": GROQ_MODEL if key else model_name,
+        "messages": [
+            {"role": "system", "content": "Transliterate the given Hebrew name into Latin letters. "
+             'Return JSON only: {"name":"..."}. Do not add facts or titles.'},
+            {"role": "user", "content": name},
+        ],
+        "response_format": {"type": "json_object"},
+        "temperature": 0,
+    }
+    payload["max_completion_tokens" if key else "max_tokens"] = 100
+    if not key:
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    try:
+        response = httpx.post(url, headers=headers, json=payload, timeout=httpx.Timeout(12, connect=2), trust_env=False)
+        response.raise_for_status()
+        result = json.loads(response.json()["choices"][0]["message"]["content"])["name"].strip()
+        return result if re.fullmatch(r"[A-Za-z][A-Za-z .'-]{2,78}[A-Za-z]", result) and len(result.split()) >= 2 else ""
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        logging.getLogger("miani.retrieval").warning("Name transliteration failed: %s", type(exc).__name__)
+        return ""
 
 
 @lru_cache(maxsize=1)
@@ -59,15 +88,14 @@ def is_hebrew(text: str) -> bool:
     return hebrew_letters >= 12 and hebrew_letters * 2 > sum(char.isalpha() for char in text)
 
 
-def write_answer(name: str, sources: list[dict], model_url: str, model_name: str) -> list[DraftFinding] | None:
+def write_answer(name: str, sources: list[dict], model_url: str, model_name: str, context: str = "") -> list[DraftFinding] | None:
     language = "Hebrew" if HEBREW.search(name) else "English"
     instructions = (
-        f"Write a short, natural answer in {language} about the person named in the search. "
-        "Start with one direct sentence, ideally under 18 words, stating the person's supported "
-        "professions, roles, or most notable concrete fact. Begin with the person's name. "
-        "Combine supported roles into a single sentence only if the sources clearly refer to the same person. "
-        "Add at most one short, useful detail about the same person. Prefer a specific achievement "
-        "or activity over a description of a website. Avoid guessing roles based on a site's categories. "
+        f"Write 3–5 short factual sentences in {language} about the person named in the search, "
+        "when the supplied passages support that many distinct facts. Start with the person's name. "
+        "Use only the supplied text, never outside knowledge. Check that passages refer to the same "
+        "person using the name and context. Prefer evidence from different sources when supported. "
+        "Return fewer sentences or none when evidence is insufficient. "
         "Write only the facts in sentence, with plain text and no source titles, links, quotation marks, "
         "citation markers, greetings or commentary. Put the source IDs in citations instead. "
         "For each citation copy a short, exact quote from its source into evidence, in the original language. "
@@ -78,7 +106,7 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
     )
     messages = [
         {"role": "system", "content": instructions},
-        {"role": "user", "content": json.dumps({"name": name, "sources": sources}, ensure_ascii=False)},
+        {"role": "user", "content": json.dumps({"name": name, "context": context, "sources": sources}, ensure_ascii=False)},
     ]
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
     if groq_key:
@@ -90,7 +118,7 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
             "response_format": {"type": "json_object"},
             "reasoning_effort": "low",
             "temperature": 0.1,
-            "max_completion_tokens": 1200,
+            "max_completion_tokens": 2200,
         }
     else:
         url = f"{model_url}/chat/completions"
@@ -101,7 +129,7 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
             "response_format": {"type": "json_object", "schema": DraftAnswer.model_json_schema()},
             "chat_template_kwargs": {"enable_thinking": False},
             "temperature": 0.1,
-            "max_tokens": 650,
+            "max_tokens": 1400,
         }
 
     try:
@@ -114,7 +142,8 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
         )
         response.raise_for_status()
         draft = DraftAnswer.model_validate_json(response.json()["choices"][0]["message"]["content"])
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        logging.getLogger("miani.retrieval").warning("Answer generation failed: %s", type(exc).__name__)
         return None
 
     by_id = {source["id"]: source for source in sources}
