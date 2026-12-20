@@ -91,3 +91,17 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(len(answer), 1)
         self.assertEqual(answer[0].sentence, excerpt[:-1] + ", לפי [[source]].")
         self.assertEqual(answer[0].link_text, "תוכניית הכנס")
+
+    def test_groq_key_selects_cloud_provider_without_using_local_url(self):
+        response = Mock()
+        response.json.return_value = {"choices": [{"message": {"content": '{"findings":[]}'}}]}
+        with (
+            patch.dict("os.environ", {"GROQ_API_KEY": "test-key"}),
+            patch("response_writer.httpx.post", return_value=response) as post,
+        ):
+            answer = write_answer("Dana Cohen", [], "http://localhost/model", "local-test")
+        self.assertEqual(answer, [])
+        self.assertEqual(post.call_args.args[0], "https://api.groq.com/openai/v1/chat/completions")
+        self.assertEqual(post.call_args.kwargs["headers"], {"Authorization": "Bearer test-key"})
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "openai/gpt-oss-120b")
+        self.assertNotIn("chat_template_kwargs", post.call_args.kwargs["json"])

@@ -31,6 +31,17 @@ llama-server -hf unsloth/Qwen3-1.7B-GGUF:Q4_K_M --host 127.0.0.1 --port 8011 --a
 
 `MODEL_URL` ו־`MODEL_NAME` מאפשרים להגדיר כתובת או מודל אחרים. הממשק ממשיך להציג מקורות וקישורים בזמן שמודל הסיכום אינו זמין.
 
+### הפעלה עם Groq בענן
+
+יוצרים מפתח ב[חשבון Groq](https://console.groq.com/keys) ומגדירים אותו כסוד בשם `GROQ_API_KEY` בסביבת שרת FastAPI. עם המשתנה הזה התשובות מופקות על ידי `openai/gpt-oss-120b` ב־Groq, והשרת שולח אליו את השם ואת קטעי המקורות שנבחרו. בלי המשתנה הזה האפליקציה משתמשת במודל המקומי.
+
+לבדיקה ב־PowerShell 7, הריצו מתוך תיקיית הפרויקט:
+
+```powershell
+$env:GROQ_API_KEY = Read-Host 'Groq API key' -MaskInput
+& .\.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8765 --no-access-log
+```
+
 לתשובה בעברית ממקור באנגלית אפשר להגדיר `HEBREW_TRANSLATION_MODEL_DIR` לתיקייה מקומית עם [מודל OPUS English–Hebrew בפורמט CTranslate2](https://huggingface.co/Sams200/opus-mt-en-he), ולהתקין `ctranslate2` ו־`sentencepiece`. כשמודל הניסוח מחזיר משפט באנגלית, השרת מתרגם את הראיה שאומת שהיא מופיעה במקור.
 
 ## תהליך האחזור והסיכום
