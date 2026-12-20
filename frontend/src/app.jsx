@@ -134,20 +134,13 @@ function SourceLink({ source }) {
 
 function Source({ source, language }) {
   const snippet = source.snippet;
-  const preview = language === 'he'
-    ? snippet.replace(/^[^·\p{Script=Hebrew}]{1,40} ·\s*/u, '')
-    : snippet;
-  const letters = preview.match(/\p{L}/gu) ?? [];
-  const sameLanguage = language !== 'he'
-    || letters.filter((letter) => /\p{Script=Hebrew}/u.test(letter)).length > letters.length / 2;
-
   return (
-    <li className="source">
+    <li className="source" id={`source-${source.id}`}>
       <SourceLink source={source} />
       <p className="source-meta">
         <bdi>{source.domain}</bdi>
       </p>
-      <p dir="auto">{sameLanguage ? preview : answerCopy[language].original}</p>
+      <p dir="auto">{snippet || answerCopy[language].original}</p>
     </li>
   );
 }
@@ -155,20 +148,19 @@ function Source({ source, language }) {
 function Report({ report, notice }) {
   const { language } = report;
   const copy = answerCopy[language];
-  const citedIds = new Set(report.claims.flatMap((claim) => claim.source_ids));
-  const sources = citedIds.size
-    ? report.sources.filter((source) => citedIds.has(source.id))
-    : report.sources;
+  const sources = report.sources;
 
   return (
     <div className="report" lang={language} dir={copy.direction}>
       <div className="summary-block">
-        {report.claims.map(({ text }, index) => (
-          <p className={index === 0 ? 'answer-lead' : undefined} key={text}>{text}</p>
+        {report.claims.map(({ text, source_ids }, index) => (
+          <p className={index === 0 ? 'answer-lead' : undefined} key={`${index}-${text}`}>
+            {text}{' '}{source_ids.map((id) => <a key={id} href={`#source-${id}`}>[{id}] </a>)}
+          </p>
         ))}
         {notice && <p className="answer-note">{notice}</p>}
       </div>
-      <details className="source-details">
+      <details className="source-details" open>
         <summary>{copy.details}</summary>
         <ol className="sources">
           {sources.map((source) => (
@@ -176,6 +168,9 @@ function Report({ report, notice }) {
           ))}
         </ol>
       </details>
+      <p className="answer-note" dir="rtl">
+        נמצאו {sources.length} מקורות מ־{new Set(sources.map((source) => source.domain)).size} דומיינים
+      </p>
     </div>
   );
 }
