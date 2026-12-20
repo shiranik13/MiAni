@@ -65,7 +65,6 @@ class Source(BaseModel):
 class Claim(BaseModel):
     text: str = Field(min_length=1, max_length=260)
     source_ids: list[int] = Field(min_length=1, max_length=3)
-    link_text: str | None = None
 
 
 def tokens(value: str) -> list[str]:
@@ -196,16 +195,10 @@ def compose_answer(request: SearchRequest, sources: list[Source]) -> list[Claim]
     findings = write_answer(request.name, evidence, MODEL_URL, MODEL_NAME)
     if findings is None:
         return None
-    sources_by_id = {source.id: source for source in sources}
     return [
         Claim(
             text=clean_text(finding.sentence, 260),
-            source_ids=[finding.source_id],
-            link_text=(
-                sources_by_id[finding.source_id].domain
-                if tokens(finding.link_text) == tokens(request.name)
-                else clean_text(finding.link_text, 48)
-            ),
+            source_ids=list(dict.fromkeys(citation.source_id for citation in finding.citations)),
         )
         for finding in findings
     ]
