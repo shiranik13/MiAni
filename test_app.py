@@ -1,9 +1,11 @@
 import unittest
-from unittest.mock import patch
+import json
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
 from app import Claim, SearchRequest, Source, app, rank_sources
+from response_writer import write_answer
 
 
 def sample(title: str, slug: str, snippet: str) -> Source:
@@ -31,7 +33,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual([source.url for source in ranked], [first.url, repeated.url])
 
     def test_weak_match_does_not_generate(self):
-        with patch("app.search_web", return_value=[self.same_name]), patch("app.generate_summary") as generate:
+        with patch("app.search_web", return_value=[self.same_name]), patch("app.compose_answer") as generate:
             result = self.client.post("/api/search", json={"name": "Dana Cohen", "affiliation": "Northern University"})
         self.assertEqual(result.json()["status"], "weak_match")
         generate.assert_not_called()
@@ -39,16 +41,21 @@ class SearchTests(unittest.TestCase):
     def test_generated_summary_only_receives_sources_with_the_requested_context(self):
         with (
             patch("app.search_web", return_value=[self.same_name, self.match]),
-            patch("app.generate_summary", return_value=[Claim(text="לפי המקור, מדובר במרצה.", source_ids=[1])]) as generate,
+            patch("app.compose_answer", return_value=[Claim(
+                text="לפי [[source]], דנה כהן מרצה באוניברסיטה.",
+                source_ids=[1],
+                link_text="עמוד האוניברסיטה",
+            )]) as generate,
         ):
             result = self.client.post("/api/search", json={"name": "Dana Cohen", "affiliation": "Northern University"})
         self.assertEqual(result.json()["status"], "summarized")
         self.assertEqual(result.json()["claims"][0]["source_ids"], [1])
+        self.assertEqual(result.json()["claims"][0]["link_text"], "עמוד האוניברסיטה")
         self.assertEqual(result.headers["cache-control"], "no-store")
-        self.assertEqual([source.url for source in generate.call_args.args[0]], [self.match.url])
+        self.assertEqual([source.url for source in generate.call_args.args[1]], [self.match.url])
 
     def test_missing_model_keeps_sources_available(self):
-        with patch("app.search_web", return_value=[self.same_name]), patch("app.generate_summary", return_value=None):
+        with patch("app.search_web", return_value=[self.same_name]), patch("app.compose_answer", return_value=None):
             result = self.client.post("/api/search", json={"name": "Dana Cohen"})
         self.assertEqual(result.json()["status"], "model_unavailable")
         self.assertTrue(result.json()["name_only"])
@@ -57,3 +64,30 @@ class SearchTests(unittest.TestCase):
     def test_rejects_single_name(self):
         result = self.client.post("/api/search", json={"name": "Dana"})
         self.assertEqual(result.status_code, 422)
+
+    def test_answer_keeps_facts_with_retrieved_evidence_and_embeds_link(self):
+        excerpt = "דנה כהן הציגה בכנס מדעי המחשב פרויקט על מנועי חיפוש."
+        valid = {
+            "source_id": 1,
+            "evidence": excerpt + " [[source]]",
+            "sentence": excerpt + " [[source]]",
+            "link_text": "תוכניית הכנס",
+        }
+        response = Mock()
+        response.json.return_value = {"choices": [{"message": {"content": json.dumps({
+            "findings": [
+                {**valid, "source_id": 100},
+                {**valid, "evidence": "המילים האלה כלל לא מופיעות בקטע"},
+                valid,
+            ],
+        })}}]}
+        with patch("response_writer.httpx.post", return_value=response):
+            answer = write_answer(
+                "דנה כהן",
+                [{"id": 1, "title": "כנס מדעי המחשב", "excerpt": excerpt}],
+                "http://localhost/model",
+                "local-test",
+            )
+        self.assertEqual(len(answer), 1)
+        self.assertEqual(answer[0].sentence, excerpt[:-1] + ", לפי [[source]].")
+        self.assertEqual(answer[0].link_text, "תוכניית הכנס")

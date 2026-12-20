@@ -70,6 +70,7 @@ legend { margin-block-end: 8px; }
 .report { padding: 21px 25px 26px; }
 .summary-block { background: var(--pale); border-radius: 12px; padding: 16px; margin-block-end: 18px; }
 .summary-block p { line-height: 1.65; margin: 8px 0 0; overflow-wrap: anywhere; }
+.summary-block .answer-lead { margin-top: 0; font-size: 1.12rem; font-weight: 700; }
 .answer-note { color: var(--muted); font-size: .9rem; }
 .source-details summary { cursor: pointer; color: var(--green-dark); font-weight: 700; }
 .source-details[open] summary { margin-block-end: 10px; }
