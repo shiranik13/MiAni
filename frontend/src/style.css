@@ -57,7 +57,7 @@ legend { margin-block-end: 8px; }
 .results-top { min-height: 70px; display: flex; align-items: center; justify-content: space-between; padding-inline: 25px; gap: 12px; border-bottom: 1px solid #edf1ef; }
 .result-count { background: var(--pale); border-radius: 20px; color: var(--green-dark); padding: 5px 11px; font-size: .79rem; white-space: nowrap; }
 .empty-view { min-height: 372px; display: grid; justify-items: center; align-content: center; padding: 22px; text-align: center; }
-.empty-view p, .notice { line-height: 1.6; color: var(--muted); margin: 0; max-width: 42ch; }
+.empty-view p { line-height: 1.6; color: var(--muted); margin: 0; max-width: 42ch; }
 .paper-art { position: relative; inline-size: 130px; block-size: 125px; margin-block-end: 11px; }
 .paper-art::before { content: ""; position: absolute; inset: 9px 12px; background: var(--pale); border-radius: 50%; }
 .paper-back, .paper-front { position: absolute; inline-size: 53px; block-size: 67px; background: white; border: 1.5px solid #9fc5b8; border-radius: 8px; box-shadow: 0 5px 10px #16443912; }
@@ -68,14 +68,13 @@ legend { margin-block-end: 8px; }
 .paper-lens { position: absolute; top: 59px; left: 67px; width: 32px; height: 32px; border: 4px solid var(--green-dark); background: #f3fffaab; border-radius: 50%; }
 .paper-lens::after { content: ""; position: absolute; background: var(--green-dark); border-radius: 8px; width: 17px; height: 5px; transform: rotate(47deg); top: 27px; left: 20px; }
 .report { padding: 21px 25px 26px; }
-.notice { max-width: none; margin-block-end: 16px; }
 .summary-block { background: var(--pale); border-radius: 12px; padding: 16px; margin-block-end: 18px; }
-.summary-block ul { padding-inline-start: 20px; margin: 0; }
-.summary-block li { line-height: 1.65; margin-block: 5px; overflow-wrap: anywhere; }
-.citation { margin-inline-start: 5px; white-space: nowrap; font-weight: 700; }
+.summary-block p { line-height: 1.65; margin: 8px 0 0; overflow-wrap: anywhere; }
+.answer-note { color: var(--muted); font-size: .9rem; }
+.source-details summary { cursor: pointer; color: var(--green-dark); font-weight: 700; }
+.source-details[open] summary { margin-block-end: 10px; }
 .sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
 .source { border: 1px solid var(--line); border-radius: 11px; padding: 12px 14px; overflow-wrap: anywhere; }
-.source:target { outline: 3px solid #22947b; scroll-margin-block-start: 12px; }
 .source-link { font-weight: 720; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .source-meta { color: var(--muted); font-size: .8rem; margin: 5px 0; }
 .source p:last-child { color: var(--ink); margin: 0; line-height: 1.5; font-size: .91rem; }

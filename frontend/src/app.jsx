@@ -13,11 +13,10 @@ const loadingFeedback = {
 };
 
 const statusMessages = {
-  name_only: 'האזכורים עשויים להתייחס לאנשים שונים עם אותו שם. אפשר להוסיף ארגון או תחום עיסוק כדי לדייק.',
-  weak_match: 'נמצאו אזכורי שם, אבל אף קטע לא כלל את כל הפרטים שהזנת. אפשר לבדוק את המקורות או לנסות איות אחר.',
-  model_unavailable: 'מודל הסיכום אינו זמין כרגע. המקורות שנמצאו מופיעים למטה.',
-  no_summary: 'לא היה מספיק מידע בקטעי המקור כדי ליצור סיכום.',
-  summarized: 'הסיכום מציג קטעים שהמודל בחר מתוך המקורות, בשפת המקור.',
+  name_only: 'האזכורים יכולים להתייחס לאנשים שונים עם אותו שם.',
+  weak_match: 'מצאתי את השם, אבל אף קטע לא כלל את כל הפרטים שהזנת.',
+  model_unavailable: 'מצאתי מקורות, אבל הסיכום לא זמין כרגע.',
+  no_summary: 'מצאתי אזכורים, אבל אין בהם מספיק מידע לסיכום.',
 };
 
 const fields = [
@@ -107,14 +106,21 @@ function SearchForm({ busy, onSearch }) {
   );
 }
 
+function SourceLink({ source, inline = false }) {
+  const label = inline && source.title.length > 64 ? source.domain : source.title;
+  return (
+    <a className="source-link" href={source.url} target="_blank" rel="noopener noreferrer" title={source.title}>
+      <bdi>{label}</bdi>
+    </a>
+  );
+}
+
 function Source({ source }) {
   return (
-    <li className="source" id={`source-${source.id}`}>
-      <a className="source-link" href={source.url} target="_blank" rel="noopener noreferrer" dir="auto">
-        {source.title}
-      </a>
+    <li className="source">
+      <SourceLink source={source} />
       <p className="source-meta">
-        <bdi>[{source.id}] {source.domain}</bdi>
+        <bdi>{source.domain}</bdi>
         {source.matched_hints.length > 0 && ' · התאמה לפרטים שהוזנו'}
       </p>
       <p dir="auto">{source.snippet}</p>
@@ -123,29 +129,37 @@ function Source({ source }) {
 }
 
 function Report({ report, notice }) {
+  const sourcesById = new Map(report.sources.map((source) => [source.id, source]));
+  const findings = report.claims.map((claim) => ({
+    text: claim.text,
+    sources: claim.source_ids.map((id) => sourcesById.get(id)).filter(Boolean),
+  })).filter((finding) => finding.sources.length);
+
   return (
     <div className="report">
-      <p className="notice">{notice}</p>
-      {report.claims.length > 0 && (
-        <div className="summary-block">
-          <h3>מה נמצא במקורות</h3>
-          <ul>
-            {report.claims.map((claim) => (
-              <li key={claim.source_ids.join('-')} dir="auto">
-                {claim.text}
-                {claim.source_ids.map((id) => (
-                  <a key={id} className="citation" href={`#source-${id}`} aria-label={`מקור ${id}`}>
-                    [{id}]
-                  </a>
-                ))}
-              </li>
+      <div className="summary-block">
+        <h3>{findings.length ? 'מה הרשת מצאה על השם שלך?' : 'מה מצאתי בחיפוש?'}</h3>
+        {findings.map((finding) => (
+          <p key={`${finding.sources.map((source) => source.id).join('-')}:${finding.text}`}>
+            {'במקור '}
+            {finding.sources.map((source, index) => (
+              <React.Fragment key={source.id}>
+                {index > 0 && ' וגם במקור '}
+                <SourceLink source={source} inline />
+              </React.Fragment>
             ))}
-          </ul>
-        </div>
-      )}
-      <ol className="sources">
-        {report.sources.map((source) => <Source key={source.id} source={source} />)}
-      </ol>
+            {' מופיע האזכור '}
+            <q><bdi>{finding.text}</bdi></q>
+          </p>
+        ))}
+        {notice && <p className="answer-note">{notice}</p>}
+      </div>
+      <details className="source-details" open={!findings.length}>
+        <summary>כל המקורות מהחיפוש</summary>
+        <ol className="sources">
+          {report.sources.map((source) => <Source key={source.id} source={source} />)}
+        </ol>
+      </details>
     </div>
   );
 }
@@ -154,8 +168,10 @@ function Results({ busy, feedback, report }) {
   const panel = useRef(null);
   const count = report?.sources.length;
   const countLabel = count === 1 ? 'מקור אחד' : `${count} מקורות`;
-  const message = report ? statusMessages[report.status] : '';
-  const notice = report?.name_only ? `${statusMessages.name_only} ${message}` : message;
+  const notice = [
+    report?.name_only && statusMessages.name_only,
+    report && statusMessages[report.status],
+  ].filter(Boolean).join(' ');
 
   useEffect(() => {
     if (!busy && (report || feedback !== initialFeedback) && matchMedia('(max-width: 720px)').matches) {
@@ -175,7 +191,7 @@ function Results({ busy, feedback, report }) {
         {report && <span className="result-count">{countLabel}</span>}
       </div>
       <p className="sr-only" role="status">
-        {report ? `${countLabel}. ${notice}` : `${feedback.title} ${feedback.description}`}
+        {report ? [countLabel, notice].filter(Boolean).join('. ') : `${feedback.title} ${feedback.description}`}
       </p>
       {report ? (
         <Report report={report} notice={notice} />
@@ -222,7 +238,7 @@ function App() {
       } else {
         setFeedback({
           title: 'לא נמצאו אזכורים תואמים',
-          description: 'אפשר לבדוק את האיות, להוסיף שם באנגלית או לנסות עם פחות פרטים.',
+          description: 'בחיפוש הזה לא הופיעו מקורות עם השם שהזנת.',
         });
       }
     } catch (error) {
