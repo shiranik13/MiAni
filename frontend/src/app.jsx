@@ -3,21 +3,38 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 
 const initialFeedback = {
-  title: 'החיפוש מתחיל בשם שלך',
+  title: 'החיפוש מתחיל בשם שלכם',
   description: 'כאן יופיעו האזכורים שנמצאו, עם קישורים לעמודים המקוריים.',
 };
 
 const loadingFeedback = {
   title: 'מחפשים ברשת…',
-  description: 'בודקים אזכורים פומביים ומדרגים את המקורות לפי ההתאמה לפרטים שלך.',
+  description: 'מחפשים ברשת מקורות שמתאימים לפרטים שהזנתם.',
 };
 
-const statusMessages = {
-  name_only: 'האזכורים עשויים להתייחס לאנשים שונים עם אותו שם. אפשר להוסיף ארגון או תחום עיסוק כדי לדייק.',
-  weak_match: 'נמצאו אזכורי שם, אבל אף קטע לא כלל את כל הפרטים שהזנת. אפשר לבדוק את המקורות או לנסות איות אחר.',
-  model_unavailable: 'מודל הסיכום אינו זמין כרגע. המקורות שנמצאו מופיעים למטה.',
-  no_summary: 'לא היה מספיק מידע בקטעי המקור כדי ליצור סיכום.',
-  summarized: 'הסיכום מציג קטעים שהמודל בחר מתוך המקורות, בשפת המקור.',
+const answerCopy = {
+  he: {
+    direction: 'rtl',
+    details: 'עוד מהחיפוש',
+    original: 'הקטע המלא מופיע באתר המקור.',
+    statuses: {
+      name_only: 'חלק מהאזכורים עשויים להשתייך לאנשים אחרים עם אותו שם.',
+      weak_match: 'המקורות לא מזכירים את כל הפרטים שהזנתם.',
+      model_unavailable: 'הסיכום לא נטען הפעם. אפשר לפתוח את המקורות.',
+      no_summary: 'מצאנו אזכורים, אבל אין בקטעים מספיק מידע כדי לסכם מה נאמר על האדם שחיפשתם.',
+    },
+  },
+  en: {
+    direction: 'ltr',
+    details: 'More from your search',
+    original: 'Read the full excerpt at the source.',
+    statuses: {
+      name_only: 'Some mentions may refer to other people with the same name.',
+      weak_match: 'The sources do not mention all the details you entered.',
+      model_unavailable: 'The summary did not load, but the sources are available.',
+      no_summary: 'The excerpts do not give us enough to say more.',
+    },
+  },
 };
 
 const fields = [
@@ -100,52 +117,74 @@ function SearchForm({ busy, onSearch }) {
           חיפוש ברשת <span className="lens" aria-hidden="true" />
         </button>
         <p className="form-note">
-          השם והפרטים שתבחרי יישלחו לשירות החיפוש. האפליקציה לא שומרת היסטוריה.
+          השם והפרטים שתבחרו יישלחו לשירות החיפוש. האפליקציה לא שומרת היסטוריה.
         </p>
       </form>
     </section>
   );
 }
 
-function Source({ source }) {
+function SourceLink({ source, label = source.title }) {
   return (
-    <li className="source" id={`source-${source.id}`}>
-      <a className="source-link" href={source.url} target="_blank" rel="noopener noreferrer" dir="auto">
-        {source.title}
-      </a>
+    <a className="source-link" href={source.url} target="_blank" rel="noopener noreferrer" title={source.title}>
+      <bdi>{label}</bdi>
+    </a>
+  );
+}
+
+function Source({ source, language }) {
+  const snippet = source.snippet;
+  const preview = language === 'he'
+    ? snippet.replace(/^[^·\p{Script=Hebrew}]{1,40} ·\s*/u, '')
+    : snippet;
+  const letters = preview.match(/\p{L}/gu) ?? [];
+  const sameLanguage = language !== 'he'
+    || letters.filter((letter) => /\p{Script=Hebrew}/u.test(letter)).length > letters.length / 2;
+
+  return (
+    <li className="source">
+      <SourceLink source={source} />
       <p className="source-meta">
-        <bdi>[{source.id}] {source.domain}</bdi>
-        {source.matched_hints.length > 0 && ' · התאמה לפרטים שהוזנו'}
+        <bdi>{source.domain}</bdi>
       </p>
-      <p dir="auto">{source.snippet}</p>
+      <p dir="auto">{sameLanguage ? preview : answerCopy[language].original}</p>
     </li>
   );
 }
 
 function Report({ report, notice }) {
+  const { language } = report;
+  const copy = answerCopy[language];
+  const sourcesById = new Map(report.sources.map((source) => [source.id, source]));
+  const findings = report.claims.map((claim) => ({
+    parts: claim.text.split('[[source]]'),
+    source: sourcesById.get(claim.source_ids[0]),
+    label: claim.link_text,
+  })).filter(({ parts, source, label }) => parts.length === 2 && source && label);
+
   return (
-    <div className="report">
-      <p className="notice">{notice}</p>
-      {report.claims.length > 0 && (
-        <div className="summary-block">
-          <h3>מה נמצא במקורות</h3>
-          <ul>
-            {report.claims.map((claim) => (
-              <li key={claim.source_ids.join('-')} dir="auto">
-                {claim.text}
-                {claim.source_ids.map((id) => (
-                  <a key={id} className="citation" href={`#source-${id}`} aria-label={`מקור ${id}`}>
-                    [{id}]
-                  </a>
-                ))}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      <ol className="sources">
-        {report.sources.map((source) => <Source key={source.id} source={source} />)}
-      </ol>
+    <div className="report" lang={language} dir={copy.direction}>
+      <div className="summary-block">
+        {findings.map(({ parts, source, label }, index) => {
+          const linkLabel = language === 'he' && label === source.domain && source.domain.endsWith('.wikipedia.org')
+            ? 'ויקיפדיה'
+            : label;
+          return (
+            <p key={source.id} className={index === 0 ? 'answer-lead' : undefined}>
+              {parts[0]}<SourceLink source={source} label={linkLabel} />{parts[1]}
+            </p>
+          );
+        })}
+        {notice && <p className="answer-note">{notice}</p>}
+      </div>
+      <details className="source-details" open={!findings.length}>
+        <summary>{copy.details}</summary>
+        <ol className="sources">
+          {report.sources.map((source) => (
+            <Source key={source.id} source={source} language={language} />
+          ))}
+        </ol>
+      </details>
     </div>
   );
 }
@@ -154,8 +193,11 @@ function Results({ busy, feedback, report }) {
   const panel = useRef(null);
   const count = report?.sources.length;
   const countLabel = count === 1 ? 'מקור אחד' : `${count} מקורות`;
-  const message = report ? statusMessages[report.status] : '';
-  const notice = report?.name_only ? `${statusMessages.name_only} ${message}` : message;
+  const statuses = answerCopy[report?.language ?? 'he'].statuses;
+  const notice = [
+    report?.name_only && statuses.name_only,
+    report && statuses[report.status],
+  ].filter(Boolean).join(' ');
 
   useEffect(() => {
     if (!busy && (report || feedback !== initialFeedback) && matchMedia('(max-width: 720px)').matches) {
@@ -175,7 +217,7 @@ function Results({ busy, feedback, report }) {
         {report && <span className="result-count">{countLabel}</span>}
       </div>
       <p className="sr-only" role="status">
-        {report ? `${countLabel}. ${notice}` : `${feedback.title} ${feedback.description}`}
+        {report ? countLabel : `${feedback.title} ${feedback.description}`}
       </p>
       {report ? (
         <Report report={report} notice={notice} />
@@ -200,6 +242,7 @@ function App() {
   const [report, setReport] = useState(null);
 
   async function search(request) {
+    const language = /\p{Script=Hebrew}/u.test(request.name) ? 'he' : 'en';
     setBusy(true);
     setReport(null);
     setFeedback(loadingFeedback);
@@ -212,17 +255,17 @@ function App() {
       const payload = await response.json();
       if (response.status === 422) {
         setFeedback({
-          title: 'בדקי את הפרטים שהזנת',
+          title: 'בדקו את הפרטים שהזנתם',
           description: 'יש להזין שם פרטי ושם משפחה, ולהשתמש בפרטים כלליים בשדות הנוספים.',
         });
       } else if (!response.ok) {
         throw new Error(typeof payload.detail === 'string' ? payload.detail : '');
       } else if (payload.sources.length) {
-        setReport(payload);
+        setReport({ ...payload, language });
       } else {
         setFeedback({
           title: 'לא נמצאו אזכורים תואמים',
-          description: 'אפשר לבדוק את האיות, להוסיף שם באנגלית או לנסות עם פחות פרטים.',
+          description: 'בחיפוש הזה לא הופיעו מקורות עם השם שהזנתם.',
         });
       }
     } catch (error) {
@@ -248,8 +291,8 @@ function App() {
       </header>
       <main className="shell">
         <section className="intro" aria-labelledby="headline">
-          <h1 id="headline">מה מופיע עליי <span>ברשת?</span></h1>
-          <p>חפשי אזכורים פומביים של שמך וקבלי סיכום עם קישור לכל מקור.</p>
+          <h1 id="headline">מה מופיע עליכם <span>ברשת?</span></h1>
+          <p>גלו איפה השם שלכם מופיע ברשת וקבלו תשובה עם קישורים למקורות.</p>
         </section>
         <div className="workspace">
           <SearchForm busy={busy} onSearch={search} />
