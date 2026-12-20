@@ -42,15 +42,14 @@ class SearchTests(unittest.TestCase):
         with (
             patch("app.search_web", return_value=[self.same_name, self.match]),
             patch("app.compose_answer", return_value=[Claim(
-                text="לפי [[source]], דנה כהן מרצה באוניברסיטה.",
+                text="דנה כהן מרצה באוניברסיטה.",
                 source_ids=[1],
-                link_text="עמוד האוניברסיטה",
             )]) as generate,
         ):
             result = self.client.post("/api/search", json={"name": "Dana Cohen", "affiliation": "Northern University"})
         self.assertEqual(result.json()["status"], "summarized")
         self.assertEqual(result.json()["claims"][0]["source_ids"], [1])
-        self.assertEqual(result.json()["claims"][0]["link_text"], "עמוד האוניברסיטה")
+        self.assertEqual(result.json()["claims"][0]["text"], "דנה כהן מרצה באוניברסיטה.")
         self.assertEqual(result.headers["cache-control"], "no-store")
         self.assertEqual([source.url for source in generate.call_args.args[1]], [self.match.url])
 
@@ -65,32 +64,36 @@ class SearchTests(unittest.TestCase):
         result = self.client.post("/api/search", json={"name": "Dana"})
         self.assertEqual(result.status_code, 422)
 
-    def test_answer_keeps_facts_with_retrieved_evidence_and_embeds_link(self):
+    def test_answer_keeps_verified_source_ids_separate_from_plain_text(self):
         excerpt = "דנה כהן הציגה בכנס מדעי המחשב פרויקט על מנועי חיפוש."
+        supporting_excerpt = "דנה כהן חוקרת אחזור מידע."
         valid = {
-            "source_id": 1,
-            "evidence": excerpt + " [[source]]",
-            "sentence": excerpt + " [[source]]",
-            "link_text": "תוכניית הכנס",
+            "sentence": "דנה כהן חוקרת אחזור מידע והציגה פרויקט על מנועי חיפוש [[source]] [2].",
+            "citations": [
+                {"source_id": 1, "evidence": excerpt},
+                {"source_id": 2, "evidence": supporting_excerpt},
+            ],
         }
         response = Mock()
         response.json.return_value = {"choices": [{"message": {"content": json.dumps({
             "findings": [
-                {**valid, "source_id": 100},
-                {**valid, "evidence": "המילים האלה כלל לא מופיעות בקטע"},
+                {**valid, "citations": [{"source_id": 1, "evidence": "המילים האלה כלל לא מופיעות בקטע"}]},
                 valid,
             ],
         })}}]}
         with patch("response_writer.httpx.post", return_value=response):
             answer = write_answer(
                 "דנה כהן",
-                [{"id": 1, "title": "כנס מדעי המחשב", "excerpt": excerpt}],
+                [
+                    {"id": 1, "title": "כנס מדעי המחשב", "excerpt": excerpt},
+                    {"id": 2, "title": "אחזור מידע", "excerpt": supporting_excerpt},
+                ],
                 "http://localhost/model",
                 "local-test",
             )
         self.assertEqual(len(answer), 1)
-        self.assertEqual(answer[0].sentence, excerpt[:-1] + ", לפי [[source]].")
-        self.assertEqual(answer[0].link_text, "תוכניית הכנס")
+        self.assertEqual(answer[0].sentence, "דנה כהן חוקרת אחזור מידע והציגה פרויקט על מנועי חיפוש.")
+        self.assertEqual([citation.source_id for citation in answer[0].citations], [1, 2])
 
     def test_groq_key_selects_cloud_provider_without_using_local_url(self):
         response = Mock()

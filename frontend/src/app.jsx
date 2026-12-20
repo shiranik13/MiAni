@@ -15,10 +15,10 @@ const loadingFeedback = {
 const answerCopy = {
   he: {
     direction: 'rtl',
-    details: 'עוד מהחיפוש',
+    details: 'מקורות',
     original: 'הקטע המלא מופיע באתר המקור.',
     statuses: {
-      name_only: 'חלק מהאזכורים עשויים להשתייך לאנשים אחרים עם אותו שם.',
+      name_only: 'ייתכנו אזכורים של אנשים עם אותו שם.',
       weak_match: 'המקורות לא מזכירים את כל הפרטים שהזנתם.',
       model_unavailable: 'הסיכום לא נטען הפעם. אפשר לפתוח את המקורות.',
       no_summary: 'מצאנו אזכורים, אבל אין בקטעים מספיק מידע כדי לסכם מה נאמר על האדם שחיפשתם.',
@@ -26,7 +26,7 @@ const answerCopy = {
   },
   en: {
     direction: 'ltr',
-    details: 'More from your search',
+    details: 'Sources',
     original: 'Read the full excerpt at the source.',
     statuses: {
       name_only: 'Some mentions may refer to other people with the same name.',
@@ -124,10 +124,10 @@ function SearchForm({ busy, onSearch }) {
   );
 }
 
-function SourceLink({ source, label = source.title }) {
+function SourceLink({ source }) {
   return (
     <a className="source-link" href={source.url} target="_blank" rel="noopener noreferrer" title={source.title}>
-      <bdi>{label}</bdi>
+      <bdi>{source.title}</bdi>
     </a>
   );
 }
@@ -155,32 +155,23 @@ function Source({ source, language }) {
 function Report({ report, notice }) {
   const { language } = report;
   const copy = answerCopy[language];
-  const sourcesById = new Map(report.sources.map((source) => [source.id, source]));
-  const findings = report.claims.map((claim) => ({
-    parts: claim.text.split('[[source]]'),
-    source: sourcesById.get(claim.source_ids[0]),
-    label: claim.link_text,
-  })).filter(({ parts, source, label }) => parts.length === 2 && source && label);
+  const citedIds = new Set(report.claims.flatMap((claim) => claim.source_ids));
+  const sources = citedIds.size
+    ? report.sources.filter((source) => citedIds.has(source.id))
+    : report.sources;
 
   return (
     <div className="report" lang={language} dir={copy.direction}>
       <div className="summary-block">
-        {findings.map(({ parts, source, label }, index) => {
-          const linkLabel = language === 'he' && label === source.domain && source.domain.endsWith('.wikipedia.org')
-            ? 'ויקיפדיה'
-            : label;
-          return (
-            <p key={source.id} className={index === 0 ? 'answer-lead' : undefined}>
-              {parts[0]}<SourceLink source={source} label={linkLabel} />{parts[1]}
-            </p>
-          );
-        })}
+        {report.claims.map(({ text }, index) => (
+          <p className={index === 0 ? 'answer-lead' : undefined} key={text}>{text}</p>
+        ))}
         {notice && <p className="answer-note">{notice}</p>}
       </div>
-      <details className="source-details" open={!findings.length}>
+      <details className="source-details">
         <summary>{copy.details}</summary>
         <ol className="sources">
-          {report.sources.map((source) => (
+          {sources.map((source) => (
             <Source key={source.id} source={source} language={language} />
           ))}
         </ol>
@@ -214,7 +205,6 @@ function Results({ busy, feedback, report }) {
     >
       <div className="results-top">
         <h2 id="results-heading">תוצאות החיפוש</h2>
-        {report && <span className="result-count">{countLabel}</span>}
       </div>
       <p className="sr-only" role="status">
         {report ? countLabel : `${feedback.title} ${feedback.description}`}
@@ -286,7 +276,6 @@ function App() {
             <span className="brand-mark" aria-hidden="true"><i /></span>
             <bdi>MiAni</bdi>
           </a>
-          <span className="environment"><i aria-hidden="true" /> גרסה מקומית</span>
         </div>
       </header>
       <main className="shell">
