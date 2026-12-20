@@ -60,3 +60,7 @@ $env:GROQ_API_KEY = Read-Host 'Groq API key' -MaskInput
 ```powershell
 & .\.venv\Scripts\python.exe -m unittest -v
 ```
+
+## פריסה ב־Railway
+
+מקשרים שירות למאגר GitHub. ה־Dockerfile בונה את React ומעתיק את התוצאה לשרת FastAPI. ברירת המחדל של הקונטיינר מאזינה לפורט `PORT` של Railway. בדיקת התקינות משתמשת ב־`/health`. מגדירים `GROQ_API_KEY` במשתני השירות ומייצרים דומיין ציבורי תחת **Settings → Networking**.
