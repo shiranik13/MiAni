@@ -74,6 +74,10 @@ class SnapshotTests(unittest.TestCase):
 
 
 class PersonAndRankingTests(unittest.TestCase):
+    def test_default_backends_are_explicit_and_available(self):
+        from ddgs.engines import ENGINES
+        self.assertNotIn('auto',application.SEARCH_BACKEND.split(','))
+        self.assertTrue(set(application.SEARCH_BACKEND.split(',')) <= set(ENGINES['text']))
     def test_clear_non_people_are_rejected(self):
         cases = [('תל אביב', 'תל אביב היא עיר בישראל.'),
                  ('Dana Cohen Restaurant', 'Dana Cohen Restaurant serves lunch.'),

@@ -25,7 +25,7 @@ from snapshots import SnapshotCache, cache_key
 FRONTEND = Path(__file__).resolve().parent / "frontend" / "dist"
 MODEL_URL = os.getenv("MODEL_URL", "http://127.0.0.1:8011/v1").rstrip("/")
 MODEL_NAME = os.getenv("MODEL_NAME", "qwen-local")
-SEARCH_BACKEND = os.getenv("SEARCH_BACKEND", "duckduckgo")
+SEARCH_BACKEND = os.getenv("SEARCH_BACKEND", "wikipedia,brave,yahoo")
 SEARCH_SNAPSHOTS = SnapshotCache()
 REPORT_SNAPSHOTS = SnapshotCache(stale_ttl=300)
 EVIDENCE_SNAPSHOTS = SnapshotCache(stale_ttl=300)
