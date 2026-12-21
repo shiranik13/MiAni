@@ -70,7 +70,7 @@ def fetch_passages(sources):
     return asyncio.run(fetch_all())
 
 
-def rank_passages(pages, query, limit=8, *, names=None, hints=()):
+def rank_passages(pages, query, limit=8, *, names=None, hints=(), profile_ids=()):
     items = [(sid, text) for sid, chunks in pages.items() for text in chunks]
     scores = bm25_scores([text for _, text in items], query)
     name_tokens = [words(name) for name in names or ()]
@@ -88,7 +88,11 @@ def rank_passages(pages, query, limit=8, *, names=None, hints=()):
     for (sid, text), score in zip(items, scores):
         tokens = words(text)
         if name_tokens:
-            if max(name_quality(tokens, name) for name in name_tokens) < STRONG_NAME:
+            named = max(name_quality(tokens, name) for name in name_tokens) >= STRONG_NAME
+            surnames = {name[-1] for name in name_tokens if name}
+            continuation = (sid in profile_ids and len(tokens) >= 8 and
+                            (bool(surnames.intersection(tokens)) or bool({'he','she','הוא','היא'}.intersection(tokens))))
+            if not named and not continuation:
                 continue
             if len(anchored_context.get(sid, set())) != len(hint_tokens):
                 continue

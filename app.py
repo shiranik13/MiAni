@@ -6,7 +6,7 @@ import time
 import unicodedata
 from collections import Counter
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit, unquote
 
 from ddgs import DDGS
 from ddgs.exceptions import DDGSException
@@ -130,6 +130,11 @@ def source_from_hit(hit: dict) -> Source | None:
         return None
     if parsed.hostname in {"localhost", "127.0.0.1", "::1"} or "." not in parsed.hostname:
         return None
+    if parsed.hostname.endswith('wikipedia.org'):
+        page = unquote(parsed.path).split('/wiki/')[-1].casefold()
+        if page.startswith(('talk:', 'user:', 'category:', 'file:', 'template:', 'wikipedia:',
+                            'שיחה:', 'משתמש:', 'קטגוריה:', 'קובץ:', 'תבנית:', 'ויקיפדיה:')):
+            return None
     domain = domain_parts(parsed.hostname).top_domain_under_public_suffix or parsed.hostname
     return Source(
         id=0,
@@ -372,7 +377,9 @@ def retrieve_evidence(request: SearchRequest, translated: str = ""):
     # Recheck identity/context in the actual passage, not a distant page title.
     names = [n for n in (request.name, request.alias, translated) if n]
     hints = [h for h in (request.affiliation, request.field) if h]
-    selected = rank_passages(pages, " ".join((*names, *hints)), names=names, hints=hints)
+    profiles = {source.id for source in sources if source.person_signal > 0 and any(
+        name_quality(tokens(source.title), tokens(name)) >= STRONG_NAME for name in names)}
+    selected = rank_passages(pages, " ".join((*names, *hints)), names=names, hints=hints, profile_ids=profiles)
     eligible_ids = {sid for sid, _ in selected}
     sources = [s.model_copy(update={"summary_eligible": s.id in eligible_ids}) for s in sources]
     best = {}

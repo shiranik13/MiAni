@@ -10,7 +10,7 @@ from app import Source, SearchRequest, rank_sources
 from snapshots import SnapshotCache
 from person_profiles import person_signal
 from page_text import rank_passages
-from response_writer import DraftFinding, DraftAnswer, distinct_findings, paragraph_flow, parse_draft
+from response_writer import DraftFinding, DraftAnswer, distinct_findings, paragraph_flow, parse_draft, exact_evidence
 from response_writer import PersonNotEstablished
 
 
@@ -75,6 +75,20 @@ class SnapshotTests(unittest.TestCase):
 
 
 class PersonAndRankingTests(unittest.TestCase):
+    def test_wikipedia_discussion_is_not_a_biographical_source(self):
+        from app import source_from_hit
+        self.assertIsNone(source_from_hit({'href':'https://he.wikipedia.org/wiki/%D7%A9%D7%99%D7%97%D7%94:Name',
+                                          'title':'Name','body':'A discussion, not a biography.'}))
+
+    def test_known_profile_can_use_surname_continuation(self):
+        first='Dana Cohen is a scientist at Northern University.'
+        later='Cohen published a textbook about information retrieval and teaches graduate students.'
+        selected=rank_passages({1:[first,later]},'Dana Cohen',names=['Dana Cohen'],profile_ids={1})
+        self.assertIn((1,later),selected)
+
+    def test_generic_article_cannot_use_unanchored_surname_continuation(self):
+        later='Cohen published a textbook about information retrieval and teaches graduate students.'
+        self.assertEqual(rank_passages({1:[later]},'Dana Cohen',names=['Dana Cohen']),[])
     def test_default_backends_are_explicit_and_available(self):
         from ddgs.engines import ENGINES
         self.assertNotIn('auto',application.SEARCH_BACKEND.split(','))
@@ -121,6 +135,13 @@ class PersonAndRankingTests(unittest.TestCase):
 
 
 class ParagraphTests(unittest.TestCase):
+    def test_typography_differences_preserve_original_quote(self):
+        source='Her work on Babbage’s general-purpose engine was important.'
+        quote="Her work on Babbage's general purpose engine was important."
+        self.assertEqual(exact_evidence(source,quote),source)
+
+    def test_changed_quote_words_are_not_accepted(self):
+        self.assertEqual(exact_evidence('Dana Cohen attended a conference.','Dana Cohen won a prize.'),'')
     def test_malformed_finding_does_not_discard_valid_facts(self):
         import json
         good=finding('Dana Cohen is a scientist.').model_dump()
