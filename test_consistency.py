@@ -150,6 +150,32 @@ class PersonAndRankingTests(unittest.TestCase):
 
 
 class ParagraphTests(unittest.TestCase):
+    def test_hebrew_past_verb_does_not_get_nominal_copula(self):
+        result = paragraph_flow([finding('משה הקמן הוא שימש במשך שנים כרכז מגמת קולנוע.')], 'משה הקמן')
+        self.assertEqual(result[0].sentence, 'משה הקמן שימש במשך שנים כרכז מגמת קולנוע.')
+        nominal = paragraph_flow([finding('משה הקמן הוא מנהל בית ספר בחיפה.')], 'משה הקמן')
+        self.assertEqual(nominal[0].sentence, 'משה הקמן הוא מנהל בית ספר בחיפה.')
+
+    def test_template_indexes_do_not_compete_with_a_biography(self):
+        request = SearchRequest(name='Moshe Hakman')
+        sources = [Source(id=i, title=title, snippet=text, url=f'https://example.org/{i}', domain='example.org')
+                   for i, (title, text) in enumerate([
+                       ('Search Moshe Hakman Obituaries and Funeral Services', 'Search all death notices.'),
+                       ('Moshe Hakman Family History & Historical Records', 'Access our collection of historical records.'),
+                       ('Histoire familiale et données historiques sur Moshe Hakman', 'Commencez votre voyage.'),
+                       ('Moshe Hakman – University', 'Moshe Hakman is a teacher and school director.'),
+                       ('Moshe Hakman obituary, 1930–2020', 'Moshe Hakman was a teacher born in 1930.'),
+                   ], 1)]
+        self.assertEqual({s.url for s in rank_sources(request, sources)},
+                         {'https://example.org/4', 'https://example.org/5'})
+
+    def test_each_eligible_source_can_contribute_before_extra_passages(self):
+        pages = {sid: [f'Dana Cohen is a researcher. Research topic {sid} number {i}.' for i in range(3)]
+                 for sid in range(1, 6)}
+        selected = rank_passages(pages, 'Dana Cohen researcher', names=['Dana Cohen'])
+        self.assertEqual({sid for sid, _ in selected}, set(range(1, 6)))
+        self.assertEqual(len(selected), 8)
+
     def test_typography_differences_preserve_original_quote(self):
         source='Her work on Babbage’s general-purpose engine was important.'
         quote="Her work on Babbage's general purpose engine was important."

@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from response_writer import english_name, write_answer, PersonNotEstablished
 from page_text import fetch_passages, rank_passages
 from retrieval import tokens, contains_phrase, name_quality, bm25_scores, STRONG_NAME
-from person_profiles import person_signal, authority_bonus
+from person_profiles import person_signal, authority_bonus, generic_people_index
 from snapshots import SnapshotCache, cache_key
 
 
@@ -244,6 +244,8 @@ def rank_sources(request: SearchRequest, sources: list[Source], translated: str 
     scores = bm25_scores([f"{s.title} {s.snippet}" for s in sources], query)
     ranked = []
     for source, bm25 in zip(sources, scores):
+        if generic_people_index(source.title, source.snippet):
+            continue
         human = person_signal(source.title, source.snippet, [request.name, request.alias, translated])
         if human < 0:
             continue
@@ -365,6 +367,8 @@ def retrieve_evidence(request: SearchRequest, translated: str = ""):
     for source in sources:
         chunks = pages.get(source.id, [])
         text = " ".join(chunks)
+        if generic_people_index(source.title, text or source.snippet):
+            continue
         human = person_signal(source.title, text or source.snippet, names)
         if human < 0:
             continue

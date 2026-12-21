@@ -183,6 +183,15 @@ def paragraph_flow(findings, name):
     if not findings:
         return []
     findings = list(findings)
+    # A nominal Hebrew identity uses a copula ("הוא חוקר"); a finite past
+    # verb does not ("משה שימש"). Apply only to an explicit, bounded verb list.
+    for i, finding in enumerate(findings):
+        sentence = re.sub(
+            r'^(' + re.escape(name) + r')\s+(?:הוא|היא)\s+'
+            r'(?=(?:שימש|שימשה|היה|הייתה|היתה|למד|למדה|עבד|עבדה|נולד|נולדה|'
+            r'ניהל|ניהלה|זכה|זכתה|הקים|הקימה|פרסם|פרסמה|כיהן|כיהנה)\b)',
+            r'\1 ', finding.sentence)
+        findings[i] = finding.model_copy(update={'sentence': sentence})
     # Prefer the model's supported identity lead, rather than repeating a name
     # mechanically before every fact. Never infer gender from the name itself.
     lead = next((i for i, f in enumerate(findings) if f.sentence.casefold().startswith(name.casefold())), 0)
@@ -211,9 +220,16 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
         "band, institution or article merely mentioning a name is not a human biography. "
         "Return subject_type=not_person or uncertain and findings=[] if a human subject is not established. "
         "Begin the FIRST sentence with the EXACT supplied name followed by an evidence-supported identity/occupation. "
-        "In Hebrew use '<name> הוא ...' or '<name> היא ...' only when supported; never guess gender from a name. "
+        "In Hebrew use '<name> הוא <occupation>' or '<name> היא <occupation>' for a nominal identity only. "
+        "Before a past-tense verb omit the copula: '<name> שימש ...', never '<name> הוא שימש ...'. "
+        "Never guess gender from a name. Do not copy garbled job titles; use a clear supported description. "
         "Continue naturally with background, work and notable activities; do not repeat the full name or the same fact. "
         "Combine complementary facts instead of listing variations of one sentence. Do not force five sentences. "
+        "Read ALL supplied passages before drafting. Include distinct supported education, appointments and work "
+        "when available, even when several facts come from a single rich biography. Do not stop after one job. "
+        "A generic search/index/channel page with only the name provides no biographical fact; do not invent one "
+        "to cite every source. Multiple sources are useful only when their evidence adds or corroborates facts "
+        "about the same person. Keep each finding short enough to validate separately. "
         "Use only the supplied text, never outside knowledge. Check that passages refer to the same "
         "person using the name and context. Prefer evidence from different sources when supported. "
         "Return fewer sentences or none when evidence is insufficient. "

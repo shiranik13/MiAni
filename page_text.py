@@ -109,8 +109,16 @@ def rank_passages(pages, query, limit=8, *, names=None, hints=(), profile_ids=()
         ranked.append((sid, text, score))
     ranked.sort(key=lambda item: (-item[2], item[0], item[1]))
     chosen, counts = [], Counter()
+    # Give each eligible source one passage before adding continuations. This
+    # preserves complementary evidence when two long pages fill the budget.
     for sid, text, _ in ranked:
-        if counts[sid] < 3:
+        if not counts[sid]:
+            chosen.append((sid, text))
+            counts[sid] += 1
+        if len(chosen) >= limit:
+            return chosen
+    for sid, text, _ in ranked:
+        if counts[sid] < 3 and (sid, text) not in chosen:
             chosen.append((sid, text))
             counts[sid] += 1
         if len(chosen) >= limit:

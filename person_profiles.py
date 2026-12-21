@@ -25,6 +25,22 @@ DIRECT_ENTITY = re.compile(
     r'עיר|כפר|מסעדה|מלון|מוזיאון|פארק|רחוב|חברה|מותג|מוצר|תוכנה|להקה|קבוצה|מכללה|אוניברסיטה|מוסד|נחל|נהר|יער)\b', re.I)
 
 
+def generic_people_index(title, text):
+    """Exclude name-substituted search landing pages, not individual records.
+
+    These templates establish neither an event nor an identified biography.
+    Do not exclude an entire genealogy site: actual records may be useful.
+    """
+    return bool(re.search(
+        r'\bsearch\s+.{0,100}\s+obituaries\s+and\s+funeral\s+services\b|'
+        r'\bfamily\s+history\s+(?:&|and)\s+historical\s+records\b|'
+        r'\bhistoire\s+familiale\s+et\s+donn[ée]es\s+historiques\s+sur\b',
+        title, re.I) or re.search(
+        r'\baccess\s+our\s+collection\s+of\s+historical\s+records\b|'
+        r'\bacc[ée]dez\s+[àa]\s+notre\s+collection\s+de\s+donn[ée]es\s+historiques\b',
+        text, re.I))
+
+
 def person_signal(title, text, names):
     normalized = ' '.join(tokens(text))
     title_words = tokens(title)
