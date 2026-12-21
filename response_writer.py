@@ -110,7 +110,11 @@ def english_name(name: str, model_url: str, model_name: str) -> str:
         "response_format": {"type": "json_object"},
         "temperature": 0,
     }
-    payload["max_completion_tokens" if key else "max_tokens"] = 100
+    # gpt-oss spends completion tokens on reasoning as well as JSON. A 100-token
+    # cap can leave no JSON at all and the provider returns HTTP 400.
+    payload["max_completion_tokens" if key else "max_tokens"] = 600 if key else 100
+    if key:
+        payload["reasoning_effort"] = "low"
     if not key:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
     try:

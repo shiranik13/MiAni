@@ -153,8 +153,11 @@ def search_queries(request: SearchRequest, translated: str = "") -> list[str]:
         if hints:
             queries.append(" ".join(f'"{value}"' for value in [name, *hints]))
         queries.extend([f'"{name}"', name, f'{name} {"ויקיפדיה" if re.search(r"[א-ת]", name) else "Wikipedia"}'])
-    # Cover every supplied spelling before spending attempts on broad expansions.
-    priority = [q for q in queries if q.count('"') > 2]
+    # Always cover the original unquoted name before translations/biography
+    # expansions can exhaust the bounded provider budget. Ranking still checks
+    # that the full name matches; unquoted search does not relax that filter.
+    priority = [request.name]
+    priority += [q for q in queries if q.count('"') > 2]
     priority += [f'"{name}"' for name in names]
     priority += [f'{name} {"ביוגרפיה" if re.search(r"[א-ת]", name) else "biography"}' for name in names]
     priority += queries

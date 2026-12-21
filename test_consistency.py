@@ -75,6 +75,11 @@ class SnapshotTests(unittest.TestCase):
 
 
 class PersonAndRankingTests(unittest.TestCase):
+    def test_original_unquoted_name_cannot_be_starved_by_translated_expansions(self):
+        from app import search_queries
+        queries = search_queries(SearchRequest(name='דנה כהן', alias='Dana Cohen'), 'Danna Cohen')
+        self.assertEqual(queries[0], 'דנה כהן')
+        self.assertIn('"דנה כהן"', queries[:2])
     def test_graduate_credit_establishes_person_without_job_title(self):
         self.assertEqual(person_signal('סרטה של דנה כהן התקבל לפסטיבל',
                                        'ברכות לדנה כהן, בוגרת אנימציה, שסרטה התקבל לפסטיבל.', ['דנה כהן']), 1)
