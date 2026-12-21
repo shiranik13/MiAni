@@ -39,7 +39,10 @@ def person_signal(title, text, names):
             for match in re.finditer(r'(?<!\w)' + prefix + re.escape(phrase) + r'(?!\w)', normalized):
                 tail = normalized[match.end():]
                 compound_role = re.match(r'^\s*(?:is|was)\s+(?:an?\s+)?(?:software\s+(?:engineer|developer)|product\s+(?:designer|manager)|city\s+planner)\b', tail)
-                if DIRECT_ENTITY.search(tail) and not compound_role:
+                # Hebrew "חברה באקדמיה" means a female member, not a company.
+                membership = re.match(r'^\s*(?:היא|הינה)\s+חברה\s+ב\S+', tail)
+                already_human = any(PERSON_CUE.search(window) for window in windows)
+                if DIRECT_ENTITY.search(tail) and not (compound_role or membership or already_human):
                     return -1
                 windows.append(normalized[max(0, match.start()-80):match.end()+180])
     # A title about a restaurant/street/product is not a biography simply because

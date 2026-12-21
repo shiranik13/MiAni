@@ -264,7 +264,7 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
         response.raise_for_status()
         draft = parse_draft(response.json()["choices"][0]["message"]["content"])
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-        logging.getLogger("miani.retrieval").warning("Answer generation failed: %s", type(exc).__name__)
+        logging.getLogger("miani.retrieval").warning("Answer generation failed: %s status=%s", type(exc).__name__, getattr(getattr(exc,'response',None),'status_code',None))
         return None
 
     if draft.subject_type != 'person':
@@ -273,6 +273,7 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
     by_id = {source["id"]: source for source in sources}
     findings = []
     seen_sentences = set()
+    rejected = {'quote':0, 'language':0, 'format':0, 'numbers':0}
     for finding in draft.findings:
         source_texts = []
         for citation in finding.citations:
@@ -286,20 +287,25 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
             citation.evidence = evidence
             source_texts.append(evidence)
         if len(source_texts) != len(finding.citations):
+            rejected['quote'] += 1
             continue
 
         sentence = " ".join(CITATION_MARKER.sub("", finding.sentence).split()).strip(" *")
         if language == "Hebrew" and not is_hebrew(sentence):
             if len(finding.citations) != 1:
+                rejected['language'] += 1
                 continue
             evidence = finding.citations[0].evidence
             sentence = evidence if is_hebrew(evidence) else translate_evidence(evidence)
             if not is_hebrew(sentence):
+                rejected['language'] += 1
                 continue
         sentence = re.sub(r"\s+([,.!?])", r"\1", sentence).strip(" ,;")
         if not 12 <= len(sentence) <= 320 or "[" in sentence or "]" in sentence or WEB_ADDRESS.search(sentence):
+            rejected['format'] += 1
             continue
         if set(re.findall(r"\d+", sentence)) - set(re.findall(r"\d+", " ".join(source_texts))):
+            rejected['numbers'] += 1
             continue
         sentence_key = sentence.casefold().rstrip(".!?")
         if sentence_key in seen_sentences:
@@ -309,12 +315,12 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
         findings.append(finding.model_copy(update={"sentence": sentence}))
         seen_sentences.add(sentence_key)
     findings = distinct_findings(findings, name)
+    logging.getLogger('miani.retrieval').info('answer candidates=%s quoted=%s rejected=%s',len(draft.findings),len(findings),rejected)
     if not findings:
         return []
     # A literal quote check does not establish entailment. Fail closed when the
     # separate support check is unavailable. This is still model-based review,
     # not a proof of factual correctness or identity.
-    logging.getLogger('miani.retrieval').info('answer candidates=%s quoted=%s', len(draft.findings),len(findings))
     checks = [{"id": i, "sentence": f.sentence, "subject": name,
                "source_context": [{'title':by_id[c.source_id]['title'], 'excerpt':by_id[c.source_id]['excerpt']} for c in f.citations],
                "quotes": [c.evidence for c in f.citations]} for i, f in enumerate(findings, 1)]

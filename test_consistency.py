@@ -110,6 +110,9 @@ class PersonAndRankingTests(unittest.TestCase):
     def test_hebrew_prefix_does_not_hide_a_person(self):
         self.assertEqual(person_signal('דנה כהן', 'לדנה כהן תפקיד כחוקרת באוניברסיטה.', ['דנה כהן']), 1)
 
+    def test_hebrew_female_academy_member_is_not_a_company(self):
+        self.assertEqual(person_signal('עדה יונת','עדה יונת היא חברה באקדמיה הלאומית למדעים.',['עדה יונת']),1)
+
     def test_role_elsewhere_on_page_does_not_establish_target_is_human(self):
         text = 'Coffee House serves lunch. ' + 'word ' * 100 + 'Dana Cohen is a scientist.'
         self.assertEqual(person_signal('Coffee House', text, ['Coffee House']), 0)
