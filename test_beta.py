@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app import app, SearchRequest, Source, diversify, rank_sources, search_web
 from page_text import passages, rank_passages, fetch_passages
 from retrieval import bm25_scores, tokens, name_quality
-from response_writer import write_answer
+from response_writer import write_answer, PersonNotEstablished
 from evaluate import evaluate
 
 
@@ -162,7 +162,8 @@ class BetaAnswerTests(unittest.TestCase):
     def test_model_identified_nonperson_cannot_produce_a_biography(self):
         data = {'subject_type':'not_person', **self.finding(self.quote)}
         with patch('response_writer.httpx.post',return_value=chat(data)) as post:
-            self.assertEqual(write_answer('Dana Cohen',self.evidence,'http://model','mock'),[])
+            with self.assertRaises(PersonNotEstablished):
+                write_answer('Dana Cohen',self.evidence,'http://model','mock')
         post.assert_called_once()
 
     def test_pipeline_retains_warning_and_correct_evidence_mapping(self):

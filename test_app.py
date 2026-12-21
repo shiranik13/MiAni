@@ -152,7 +152,7 @@ class SearchTests(unittest.TestCase):
 
     def test_groq_key_selects_cloud_provider_without_using_local_url(self):
         response = Mock()
-        response.json.return_value = {"choices": [{"message": {"content": '{"findings":[]}'}}]}
+        response.json.return_value = {"choices": [{"message": {"content": '{"subject_type":"person","findings":[]}'}}]}
         with (
             patch.dict("os.environ", {"GROQ_API_KEY": "test-key"}),
             patch("response_writer.httpx.post", return_value=response) as post,

@@ -89,6 +89,12 @@ export default function App() {
         });
       } else if (!response.ok) {
         throw new Error(typeof payload.detail === 'string' ? payload.detail : '');
+      } else if (payload.status === 'unconfirmed_person') {
+        setFeedback({
+          title: 'לא נמצאו מקורות מזוהים על אדם',
+          description: 'המקורות שנמצאו אינם מבססים מידע על אדם מסוים. ייתכן שהם עוסקים במקום, בעסק או בנושא אחר. נסו שם מלא והוסיפו פרט שיעזור לדייק.',
+          tone: 'empty',
+        });
       } else if (Array.isArray(payload.sources) && payload.sources.length > 0) {
         setReport({ ...payload, language });
       } else {

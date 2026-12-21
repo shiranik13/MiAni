@@ -19,6 +19,10 @@ GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = "openai/gpt-oss-120b"
 
 
+class PersonNotEstablished(ValueError):
+    """The evidence does not establish an individual human as the subject."""
+
+
 class DraftCitation(BaseModel):
     source_id: int
     evidence: str = Field(min_length=8, max_length=1500)
@@ -234,7 +238,7 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
         return None
 
     if draft.subject_type != 'person':
-        return []
+        raise PersonNotEstablished(draft.subject_type)
 
     by_id = {source["id"]: source for source in sources}
     findings = []

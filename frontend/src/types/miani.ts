@@ -1,6 +1,7 @@
 export type ReportLanguage = 'he' | 'en';
 
 export type ReportStatus =
+  | 'unconfirmed_person'
   | 'empty'
   | 'summarized'
   | 'weak_match'

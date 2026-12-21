@@ -11,6 +11,7 @@ from snapshots import SnapshotCache
 from person_profiles import person_signal
 from page_text import rank_passages
 from response_writer import DraftFinding, DraftAnswer, distinct_findings, paragraph_flow, parse_draft
+from response_writer import PersonNotEstablished
 
 
 def finding(sentence):
@@ -196,6 +197,14 @@ class ReportCacheTests(unittest.TestCase):
         self.assertEqual(first['sources'],second['sources'])
         retrieve.assert_called_once()
         self.assertEqual(compose.call_count,2)
+
+    def test_nonhuman_sources_are_not_shown_as_possible_people(self):
+        source=Source(id=1,title='Tel Aviv',snippet='Tel Aviv is a city.',url='https://example.org/city',domain='example.org')
+        with patch('app.retrieve_evidence',return_value=([source],[(1,source.snippet)])), \
+             patch('app.compose_answer',side_effect=PersonNotEstablished('not_person')):
+            result=self.client.post('/api/search',json={'name':'Tel Aviv'}).json()
+        self.assertEqual(result['status'],'unconfirmed_person')
+        self.assertEqual(result['sources'],[])
 
 
 if __name__=='__main__':

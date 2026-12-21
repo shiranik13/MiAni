@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from response_writer import english_name, write_answer
+from response_writer import english_name, write_answer, PersonNotEstablished
 from page_text import fetch_passages, rank_passages
 from retrieval import tokens, contains_phrase, name_quality, bm25_scores, STRONG_NAME
 from person_profiles import person_signal, authority_bonus
@@ -321,7 +321,10 @@ def build_report(request: SearchRequest) -> dict:
     if not sources:
         return {"status": "empty", "sources": [], "claims": []}
     hint_count = sum(bool(hint) for hint in (request.affiliation, request.field))
-    claims = compose_answer(request, sources, selected) if selected else []
+    try:
+        claims = compose_answer(request, sources, selected) if selected else []
+    except PersonNotEstablished:
+        return {"status": "unconfirmed_person", "sources": [], "claims": [], "summary": ""}
     weak = any(not source.summary_eligible for source in sources)
     return {
         "status": "model_unavailable" if claims is None else "summarized" if claims else "weak_match" if weak else "no_summary",
