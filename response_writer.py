@@ -21,11 +21,11 @@ GROQ_MODEL = "openai/gpt-oss-120b"
 
 class DraftCitation(BaseModel):
     source_id: int
-    evidence: str = Field(min_length=8, max_length=430)
+    evidence: str = Field(min_length=8, max_length=1500)
 
 
 class DraftFinding(BaseModel):
-    sentence: str = Field(min_length=12, max_length=220)
+    sentence: str = Field(min_length=12, max_length=320)
     citations: list[DraftCitation] = Field(min_length=1, max_length=3)
 
 
@@ -36,6 +36,29 @@ class DraftAnswer(BaseModel):
 
 class SupportCheck(BaseModel):
     supported: list[int] = Field(max_length=5)
+
+
+def parse_draft(content):
+    """One malformed finding must not erase every other supported finding."""
+    if content.strip().startswith('```'):
+        content = re.sub(r'^```(?:json)?\s*|\s*```$', '', content.strip())
+    data = json.loads(content)
+    if not isinstance(data, dict) or not isinstance(data.get('findings'), list):
+        raise ValueError('Expected findings array')
+    subject = str(data.get('subject_type', 'uncertain')).casefold()
+    subject = {'human': 'person', 'individual': 'person', 'human_person': 'person'}.get(subject, subject)
+    if subject not in {'person', 'not_person', 'uncertain'}:
+        subject = 'uncertain'
+    findings = []
+    for item in data['findings'][:10]:
+        try:
+            findings.append(DraftFinding.model_validate(item))
+        except ValueError as exc:
+            locations = [(str(e['loc']), e['type']) for e in getattr(exc, 'errors', lambda: [])()]
+            logging.getLogger('miani.retrieval').warning('Discarding malformed finding: %s', locations)
+        if len(findings) == 5:
+            break
+    return DraftAnswer(subject_type=subject, findings=findings)
 
 
 def english_name(name: str, model_url: str, model_name: str) -> str:
@@ -205,7 +228,7 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
             trust_env=False,
         )
         response.raise_for_status()
-        draft = DraftAnswer.model_validate_json(response.json()["choices"][0]["message"]["content"])
+        draft = parse_draft(response.json()["choices"][0]["message"]["content"])
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         logging.getLogger("miani.retrieval").warning("Answer generation failed: %s", type(exc).__name__)
         return None
@@ -239,7 +262,7 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
             if not is_hebrew(sentence):
                 continue
         sentence = re.sub(r"\s+([,.!?])", r"\1", sentence).strip(" ,;")
-        if not 12 <= len(sentence) <= 220 or "[" in sentence or "]" in sentence or WEB_ADDRESS.search(sentence):
+        if not 12 <= len(sentence) <= 320 or "[" in sentence or "]" in sentence or WEB_ADDRESS.search(sentence):
             continue
         if set(re.findall(r"\d+", sentence)) - set(re.findall(r"\d+", " ".join(source_texts))):
             continue

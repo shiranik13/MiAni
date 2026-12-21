@@ -10,7 +10,7 @@ from app import Source, SearchRequest, rank_sources
 from snapshots import SnapshotCache
 from person_profiles import person_signal
 from page_text import rank_passages
-from response_writer import DraftFinding, DraftAnswer, distinct_findings, paragraph_flow
+from response_writer import DraftFinding, DraftAnswer, distinct_findings, paragraph_flow, parse_draft
 
 
 def finding(sentence):
@@ -116,6 +116,20 @@ class PersonAndRankingTests(unittest.TestCase):
 
 
 class ParagraphTests(unittest.TestCase):
+    def test_malformed_finding_does_not_discard_valid_facts(self):
+        import json
+        good=finding('Dana Cohen is a scientist.').model_dump()
+        result=parse_draft(json.dumps({'subject_type':'person','findings':[{'sentence':'bad'},good]}))
+        self.assertEqual(len(result.findings),1)
+
+    def test_longer_identity_lead_and_exact_quote_are_accepted(self):
+        import json
+        good=finding('Dana Cohen is a scientist.').model_dump()
+        good['sentence']='Dana Cohen is a researcher. ' + 'Her work focuses on information retrieval. ' * 5
+        good['citations'][0]['evidence']='Exact source text. ' * 30
+        result=parse_draft(json.dumps({'subject_type':'human','findings':[good]}))
+        self.assertEqual(result.subject_type,'person')
+        self.assertEqual(len(result.findings),1)
     def test_exact_and_near_duplicate_facts_are_removed(self):
         facts = [finding('Dana Cohen is a researcher at Northern University.'),
                  finding('Dana Cohen is a researcher at Northern University!')]
