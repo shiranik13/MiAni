@@ -256,19 +256,32 @@ export function ResultsView({
             </button>
           </div>
 
-          {/* Open editorial claims list */}
+          {/* A single readable paragraph; per-sentence evidence remains available. */}
           {report.claims.length > 0 && (
             <div className="mb-6">
-              {report.claims.map((claim, index) => (
-                <ClaimEntry
-                  key={`${index}-${claim.text}`}
-                  claim={claim}
-                  index={index}
-                  sourcesById={sourcesById}
-                  language={language}
-                  onJumpToSource={handleJumpToSource}
-                />
-              ))}
+              <p className="max-w-[68ch] text-[1.16rem] font-medium leading-[1.9] text-[var(--color-ink)] md:text-[1.24rem]">
+                {report.claims.map((claim, index) => (
+                  <React.Fragment key={`${index}-${claim.text}`}>
+                    <span>{claim.text}</span>{' '}
+                    <sup className="whitespace-nowrap text-[0.7em] font-normal text-[var(--color-lapis)]">
+                      {claim.source_ids.map((id) => (
+                        <button key={id} type="button" onClick={() => handleJumpToSource(id)}
+                          aria-label={language === 'he' ? `מעבר למקור ${id}` : `Go to source ${id}`}
+                          className="mx-0.5 hover:underline">[{id}]</button>
+                      ))}
+                    </sup>{' '}
+                  </React.Fragment>
+                ))}
+              </p>
+              <details className="mt-4 text-[var(--color-ink-muted)]">
+                <summary className="cursor-pointer text-[0.88rem] font-medium text-[var(--color-lapis)]">
+                  {language === 'he' ? 'הראיות לפסקה' : 'Evidence for this paragraph'}
+                </summary>
+                {report.claims.map((claim, index) => (
+                  <ClaimEntry key={`${index}-${claim.text}`} claim={claim} index={index}
+                    sourcesById={sourcesById} language={language} onJumpToSource={handleJumpToSource} />
+                ))}
+              </details>
             </div>
           )}
 
@@ -291,7 +304,7 @@ export function ResultsView({
                 {(
                   [
                     { id: 'all', label: `הכול (${sources.length})` },
-                    { id: 'eligible', label: `בסיכום (${eligibleCount})` },
+                    { id: 'eligible', label: `תואמים (${eligibleCount})` },
                     { id: 'possible', label: `התאמה אפשרית (${possibleCount})` },
                   ] as const
                 ).map((tab) => {

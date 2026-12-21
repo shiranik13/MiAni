@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MotionConfig, motion } from 'framer-motion';
 import { Navbar } from './components/Navbar';
 import { SearchBar } from './components/SearchBar';
@@ -23,16 +23,22 @@ export default function App() {
   const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
   const [report, setReport] = useState<SearchReport | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const activeSearch = useRef<AbortController | null>(null);
+  useEffect(() => () => activeSearch.current?.abort(), []);
 
   const isIdle = !busy && !report && !feedback;
 
   function showSample() {
+    activeSearch.current?.abort();
+    activeSearch.current = null;
     setBusy(false);
     setFeedback(null);
     setReport(samplePreviewReport);
   }
 
   function resetAll() {
+    activeSearch.current?.abort();
+    activeSearch.current = null;
     setBusy(false);
     setReport(null);
     setFeedback(null);
@@ -42,12 +48,14 @@ export default function App() {
   }
 
   async function handleSearch(request: SearchRequestPayload) {
+    activeSearch.current?.abort();
     const language = /\p{Script=Hebrew}/u.test(request.name) ? 'he' : 'en';
     setBusy(true);
     setReport(null);
     setFeedback(null);
 
     const controller = new AbortController();
+    activeSearch.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), 100000);
 
     try {
@@ -63,13 +71,14 @@ export default function App() {
         setFeedback({
           title: 'שרת החיפוש לא מחובר כאן',
           description:
-            'הממשק מוכן לעבודה מול שרת FastAPI בנתיב /api/search. אפשר לטעון דוגמה משורת החיפוש כדי לראות את התצוגה המלאה.',
+            'שירות החיפוש לא זמין כרגע. אפשר לנסות שוב בעוד רגע.',
           tone: 'error',
         });
         return;
       }
 
       const payload = await response.json();
+      if (controller.signal.aborted || activeSearch.current !== controller) return;
 
       if (response.status === 422) {
         setFeedback({
@@ -90,6 +99,7 @@ export default function App() {
         });
       }
     } catch (error) {
+      if (activeSearch.current !== controller) return;
       const err = error as Error;
       setFeedback({
         title: 'החיפוש נעצר',
@@ -101,7 +111,10 @@ export default function App() {
       });
     } finally {
       window.clearTimeout(timeout);
-      setBusy(false);
+      if (activeSearch.current === controller) {
+        activeSearch.current = null;
+        setBusy(false);
+      }
     }
   }
 
@@ -171,7 +184,7 @@ export default function App() {
 
         <footer className="border-t border-[var(--color-line)]/80">
           <div className="mx-auto w-full max-w-[920px] px-5 py-6 text-center text-[0.8rem] text-[var(--color-ink-muted)] md:px-6">
-            האפליקציה לא שומרת היסטוריית חיפושים. הפרטים שבחרתם נשלחים רק בזמן החיפוש.
+            אין היסטוריית חיפושים קבועה. תוצאות נשמרות בזיכרון לזמן קצר כדי לייצב חיפושים חוזרים. הפרטים וקטעי המקורות נשלחים לשירותי החיפוש והסיכום בזמן החיפוש.
           </div>
         </footer>
       </div>

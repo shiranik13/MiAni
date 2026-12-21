@@ -1,0 +1,184 @@
+import concurrent.futures
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from fastapi.testclient import TestClient
+import app as application
+from app import Source, SearchRequest, rank_sources
+from snapshots import SnapshotCache
+from person_profiles import person_signal
+from page_text import rank_passages
+from response_writer import DraftFinding, DraftAnswer, distinct_findings, paragraph_flow
+
+
+def finding(sentence):
+    return DraftFinding(sentence=sentence, citations=[{'source_id': 1, 'evidence': 'An exact supporting excerpt.'}])
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_repeated_search_uses_an_immutable_snapshot(self):
+        cache = SnapshotCache()
+        loader = Mock(return_value={'sources': ['a']})
+        first, _ = cache.load('query', loader)
+        first['sources'].append('changed')
+        second, state = cache.load('query', loader)
+        self.assertEqual(second, {'sources': ['a']})
+        self.assertEqual(state, 'hit')
+        loader.assert_called_once()
+
+    def test_empty_is_retryable_not_cached(self):
+        cache = SnapshotCache()
+        loader = Mock(side_effect=[[], ['recovered']])
+        self.assertEqual(cache.load('query', loader)[0], [])
+        self.assertEqual(cache.load('query', loader)[0], ['recovered'])
+
+    def test_failure_is_retryable_not_cached(self):
+        cache = SnapshotCache()
+        loader = Mock(side_effect=[TimeoutError(), ['recovered']])
+        with self.assertRaises(TimeoutError):
+            cache.load('query', loader)
+        self.assertEqual(cache.load('query', loader)[0], ['recovered'])
+
+    def test_stale_positive_survives_temporary_provider_failure(self):
+        now = [0]
+        cache = SnapshotCache(ttl=5, stale_ttl=20, clock=lambda: now[0])
+        cache.load('query', lambda: ['known result'])
+        now[0] = 6
+        result, state = cache.load('query', Mock(side_effect=TimeoutError()))
+        self.assertEqual((result, state), (['known result'], 'stale'))
+        now[0] = 21
+        with self.assertRaises(TimeoutError):
+            cache.load('query', Mock(side_effect=TimeoutError()))
+
+    def test_cache_is_bounded_and_query_specific(self):
+        cache = SnapshotCache(capacity=2)
+        cache.load('a', lambda: ['A'])
+        cache.load('b', lambda: ['B'])
+        cache.load('c', lambda: ['C'])
+        self.assertEqual(len(cache._items), 2)
+        self.assertEqual(cache.load('a', lambda: ['new A'])[0], ['new A'])
+
+    def test_concurrent_identical_requests_use_one_loader(self):
+        cache = SnapshotCache()
+        calls = []
+        def loader():
+            calls.append(1)
+            time.sleep(.03)
+            return ['same']
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            values = list(pool.map(lambda _: cache.load('query', loader)[0], range(8)))
+        self.assertEqual(values, [['same']] * 8)
+        self.assertEqual(len(calls), 1)
+
+
+class PersonAndRankingTests(unittest.TestCase):
+    def test_clear_non_people_are_rejected(self):
+        cases = [('תל אביב', 'תל אביב היא עיר בישראל.'),
+                 ('Dana Cohen Restaurant', 'Dana Cohen Restaurant serves lunch.'),
+                 ('Coffee House', 'Coffee House is a company.'),
+                 ('נחל אלכסנדר', 'נחל אלכסנדר הוא נחל בישראל.'),
+                 ('Northern University', 'Northern University is a university.')]
+        for name, text in cases:
+            with self.subTest(name=name):
+                self.assertEqual(person_signal(name, text, [name]), -1)
+
+    def test_biography_can_mention_a_company_or_city(self):
+        self.assertEqual(person_signal('Dana Cohen - software engineer',
+                         'Dana Cohen is a software engineer who founded a company.', ['Dana Cohen']), 1)
+
+    def test_hebrew_prefix_does_not_hide_a_person(self):
+        self.assertEqual(person_signal('דנה כהן', 'לדנה כהן תפקיד כחוקרת באוניברסיטה.', ['דנה כהן']), 1)
+
+    def test_role_elsewhere_on_page_does_not_establish_target_is_human(self):
+        text = 'Coffee House serves lunch. ' + 'word ' * 100 + 'Dana Cohen is a scientist.'
+        self.assertEqual(person_signal('Coffee House', text, ['Coffee House']), 0)
+
+    def test_nonperson_does_not_reach_results(self):
+        request = SearchRequest(name='תל אביב')
+        source = Source(id=0,title='תל אביב',snippet='תל אביב היא עיר בישראל.',url='https://example.org/city',domain='example.org')
+        self.assertEqual(rank_sources(request,[source]), [])
+
+    def test_ranking_ties_are_independent_of_provider_arrival_order(self):
+        sources = [Source(id=0,title='Dana Cohen',snippet='Dana Cohen teaches science.',
+                          url=f'https://{site}.org/profile',domain=f'{site}.org') for site in ['c','a','b']]
+        request = SearchRequest(name='Dana Cohen')
+        self.assertEqual([s.url for s in rank_sources(request,sources)],
+                         [s.url for s in rank_sources(request,list(reversed(sources)))])
+
+    def test_related_biographical_paragraph_is_not_lost_for_missing_repeated_affiliation(self):
+        first = 'Dana Cohen is a scientist at Northern University.'
+        later = 'Dana Cohen won a teaching award for her research.'
+        result = rank_passages({1:[first,later]},'Dana Cohen Northern University',
+                               names=['Dana Cohen'],hints=['Northern University'])
+        self.assertIn((1,later),result)
+
+
+class ParagraphTests(unittest.TestCase):
+    def test_exact_and_near_duplicate_facts_are_removed(self):
+        facts = [finding('Dana Cohen is a researcher at Northern University.'),
+                 finding('Dana Cohen is a researcher at Northern University!')]
+        self.assertEqual(len(distinct_findings(facts,'Dana Cohen')),1)
+
+    def test_changed_numbers_and_negation_are_not_silently_collapsed(self):
+        facts = [finding('Dana Cohen won an award in 2020.'),finding('Dana Cohen won an award in 2021.'),
+                 finding('Dana Cohen did not win an award in 2021.')]
+        self.assertEqual(len(distinct_findings(facts,'Dana Cohen')),3)
+
+    def test_intro_uses_exact_name_and_followup_uses_supported_pronoun(self):
+        facts = [finding('דנה לוי היא חוקרת באוניברסיטת הצפון.'),finding('דנה לוי מלמדת אחזור מידע לתואר ראשון.')]
+        result = paragraph_flow(facts,'דנה לוי')
+        self.assertTrue(result[0].sentence.startswith('דנה לוי היא'))
+        self.assertTrue(result[1].sentence.startswith('היא מלמדת'))
+
+    def test_gender_is_not_guessed_from_name(self):
+        result = paragraph_flow([finding('Research focuses on information retrieval.')],'Dana Cohen')
+        self.assertTrue(result[0].sentence.startswith('Dana Cohen:'))
+        self.assertNotIn(' she ',result[0].sentence)
+
+    def test_missing_human_confirmation_is_uncertain(self):
+        self.assertEqual(DraftAnswer(findings=[]).subject_type,'uncertain')
+
+
+class ReportCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.env = patch.dict('os.environ', {'MIANI_CACHE_ENABLED':'1'})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        application.REPORT_SNAPSHOTS.clear()
+        application.SEARCH_SNAPSHOTS.clear()
+        application.EVIDENCE_SNAPSHOTS.clear()
+        self.client = TestClient(application.app)
+
+    def test_successful_report_is_stable_across_repeated_requests(self):
+        report={'status':'summarized','claims':[{'text':'Dana Cohen is a scientist.'}],'sources':[{'id':1}]}
+        with patch('app.build_report',return_value=report) as build:
+            first=self.client.post('/api/search',json={'name':'Dana Cohen'})
+            second=self.client.post('/api/search',json={'name':'Dana Cohen'})
+        self.assertEqual(first.json(),second.json())
+        self.assertEqual(second.headers['X-Result-Cache'],'hit')
+        build.assert_called_once()
+
+    def test_empty_and_model_failure_do_not_block_recovery(self):
+        values=[{'status':'empty','sources':[],'claims':[]},
+                {'status':'model_unavailable','sources':[{'id':1}],'claims':[]},
+                {'status':'summarized','sources':[{'id':1}],'claims':[{'text':'Dana Cohen is a scientist.'}]}]
+        with patch('app.build_report',side_effect=values):
+            results=[self.client.post('/api/search',json={'name':'Dana Cohen'}).json()['status'] for _ in range(3)]
+        self.assertEqual(results,['empty','model_unavailable','summarized'])
+
+    def test_model_recovery_does_not_change_the_retrieved_evidence(self):
+        source = Source(id=1,title='Dana Cohen',snippet='Dana Cohen is a scientist.',
+                        url='https://example.org/profile',domain='example.org')
+        with patch('app.retrieve_evidence',return_value=([source],[(1,source.snippet)])) as retrieve, \
+             patch('app.compose_answer',return_value=None) as compose:
+            first=self.client.post('/api/search',json={'name':'Dana Cohen'}).json()
+            second=self.client.post('/api/search',json={'name':'Dana Cohen'}).json()
+        self.assertEqual(first['sources'],second['sources'])
+        retrieve.assert_called_once()
+        self.assertEqual(compose.call_count,2)
+
+
+if __name__=='__main__':
+    unittest.main()

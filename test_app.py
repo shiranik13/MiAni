@@ -16,6 +16,9 @@ def sample(title: str, slug: str, snippet: str) -> Source:
 
 class SearchTests(unittest.TestCase):
     def setUp(self):
+        cache = patch.dict('os.environ', {'MIANI_CACHE_ENABLED': '0'})
+        cache.start()
+        self.addCleanup(cache.stop)
         self.client = TestClient(app)
         self.same_name = sample("Dana Cohen", "architect", "Dana Cohen is an architect.")
         self.match = sample("Dana Cohen", "university", "Dana Cohen teaches at Northern University.")
@@ -125,6 +128,7 @@ class SearchTests(unittest.TestCase):
         }
         response = Mock()
         response.json.return_value = {"choices": [{"message": {"content": json.dumps({
+            "subject_type": "person",
             "findings": [
                 {**valid, "citations": [{"source_id": 1, "evidence": "המילים האלה כלל לא מופיעות בקטע"}]},
                 valid,

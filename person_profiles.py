@@ -1,0 +1,62 @@
+"""Conservative entity cues, applied around the queried name, not the whole web page.
+
+Heuristics reject clear places/products/businesses; unknown is not proof of a
+person. The answer model must independently confirm a human subject.
+"""
+import re
+from retrieval import tokens, name_quality, STRONG_NAME
+
+PERSON_CUE = re.compile(
+    r'\b[הובלמשכ]?(?:born|died|writer|author|researcher|scientist|professor|lecturer|architect|'
+    r'actor|actress|singer|politician|journalist|lawyer|engineer|physician|athlete|'
+    r'biography|biographical|teaches|taught|studied|graduated|founder|ceo|director|'
+    r'נולד|נולדה|נפטר|נפטרה|חוקר|חוקרת|מרצה|פרופסור|פרופ|סופר|סופרת|'
+    r'עיתונאי|עיתונאית|שחקן|שחקנית|זמר|זמרת|מדען|מדענית|אדריכל|אדריכלית|'
+    r'מייסד|מייסדת|מהנדס|מהנדסת|מלמד|מלמדת|חוקרת|למד|למדה|יליד|ילידת|הוא|היא)\b', re.I)
+NON_PERSON = re.compile(
+    r'\b(?:restaurant|hotel|museum|neighborhood|neighbourhood|municipality|city|village|'
+    r'park|street|river|mountain|forest|shopping|shoes|store|software|platform|product|corporation|company|brand|band|team|'
+    r'מסעדה|מסעדת|מלון|מוזיאון|שכונה|שכונת|עיר|עיירה|כפר|פארק|רחוב|'
+    r'חנות|נעליים|תוכנה|מוצר|פלטפורמה|תאגיד|חברה|חברת|מותג|להקה|קבוצה|נחל|נהר|יער|הר)\b', re.I)
+DIRECT_ENTITY = re.compile(
+    r'^\s*(?:[-–—:|,(]\s*)?(?:(?:is|was)\s+(?:an?\s+)?|(?:הוא|היא|הינו|הינה)\s+)'
+    r'(?:a\s+)?(?:city|village|restaurant|hotel|museum|park|street|company|brand|'
+    r'product|software|platform|band|team|university|college|institution|river|forest|'
+    r'עיר|כפר|מסעדה|מלון|מוזיאון|פארק|רחוב|חברה|מותג|מוצר|תוכנה|להקה|קבוצה|מכללה|אוניברסיטה|מוסד|נחל|נהר|יער)\b', re.I)
+
+
+def person_signal(title, text, names):
+    normalized = ' '.join(tokens(text))
+    title_words = tokens(title)
+    windows = []
+    for name in names:
+        name_words = tokens(name)
+        for candidate in (name_words, list(reversed(name_words))):
+            phrase = ' '.join(candidate)
+            if not phrase:
+                continue
+            prefix = r'[הובלמשכ]?' if re.search(r'[א-ת]', phrase) else ''
+            for match in re.finditer(r'(?<!\w)' + prefix + re.escape(phrase) + r'(?!\w)', normalized):
+                tail = normalized[match.end():]
+                compound_role = re.match(r'^\s*(?:is|was)\s+(?:an?\s+)?(?:software\s+(?:engineer|developer)|product\s+(?:designer|manager)|city\s+planner)\b', tail)
+                if DIRECT_ENTITY.search(tail) and not compound_role:
+                    return -1
+                windows.append(normalized[max(0, match.start()-80):match.end()+180])
+    # A title about a restaurant/street/product is not a biography simply because
+    # its footer names an author. A biographical title may still mention a place.
+    title_person = bool(PERSON_CUE.search(' '.join(title_words)))
+    if NON_PERSON.search(' '.join(title_words)) and not title_person:
+        return -1
+    if any(PERSON_CUE.search(window) for window in windows):
+        return 1
+    return 0
+
+
+def authority_bonus(url):
+    from urllib.parse import urlsplit
+    host = (urlsplit(url).hostname or '').casefold()
+    if host.endswith('.wikipedia.org') or host == 'wikipedia.org':
+        return 1.0
+    if host.endswith(('.edu', '.ac.il', '.gov.il', '.gov', '.ac.uk')):
+        return 0.75
+    return 0.0

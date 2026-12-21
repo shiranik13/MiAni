@@ -49,11 +49,11 @@ $env:GROQ_API_KEY = Read-Host 'Groq API key' -MaskInput
 1. **שאילתות.** מחפשים שם עם ובלי מירכאות ועם הקשר. איות נוסף שהמשתמש הזין מסייע לחיפוש. בהיעדר איות אנגלי לשם בעברית, ניתן ניסיון תעתיק במודל; כשל אינו עוצר את החיפוש.
 2. **אחזור.** עד 15 תוצאות לכל ניסיון DDGS, עם עד שמונה ניסיונות בסך הכול. לא מתחילים ניסיון נוסף אחרי 20 שניות; כל ניסיון מוגדר עם timeout של שלוש שניות. זה תקציב בין ניסיונות, לא ביטול קשיח של קריאה חיצונית שכבר התחילה. כתובות כפולות מאוחדות, וכל המועמדים נשמרים עד לשלב הדירוג.
 3. **דירוג וסינון.** טוקניזציה ו־BM25 משותפים לשתי שכבות הדירוג. IDF הוא `log(N/df)` לפי שיעור 4, שקופיות 24–25, עם `k1=1.2`, `b=0.75`. תוצאה ללא כל התאמת שם מוסרת. התאמת שם חלשה יכולה להופיע כהתאמה אפשרית, אך אינה ראיה מספקת לסיכום. אחרי הדירוג נשמרים לכל היותר שני דפים מכל אתר, בלי להקדים תוצאה חלשה רק כדי לגוון אתרים.
-4. **קטעים.** עד חמישה עמודים נקראים במקביל. הקטעים שומרים משפטים שלמים, עד 150 מילים, עם משפט חפיפה כשהוא נכנס במגבלה. משפט ארוך במיוחד מחולק לחלונות חופפים. תקלה בחילוץ מחזירה את קטע החיפוש. פרטי קשר ממוסכים לפני שליחת הקטעים למודל.
+4. **קטעים.** עד עשרה עמודים נקראים במקביל לפני בחירת חמשת המקורות הסופיים. הקטעים שומרים משפטים שלמים, עד 150 מילים, עם משפט חפיפה כשהוא נכנס במגבלה. משפט ארוך במיוחד מחולק לחלונות חופפים. תקלה בחילוץ מחזירה את קטע החיפוש. פרטי קשר ממוסכים לפני שליחת הקטעים למודל.
 5. **התאמה לסיכום.** מקטע חייב להזכיר שם מלא או וריאציה מוכרת ברצף, ואת כל פרטי ההקשר שהוזנו, כדי להישלח לסיכום. קטעים כפולים מאוחדים. נבחרים עד שמונה קטעים לפי BM25, עד שלושה מכל מקור. ציון אפס אינו פוסל התאמה: כשמונח מופיע בכל המסמכים, IDF לפי נוסחת הקורס הוא אפס. כללי השם, ההקשר, החפיפה והמכסות הם בחירות הנדסיות, לא ערכים שנלמדו או הסתברויות זיהוי.
 6. **תשובה וראיות.** המודל מנסח טענות ומחזיר ציטוטים. נבדקת הופעת הציטוט בתוך המקטע עצמו. קריאת מודל נוספת בודקת אם כל פרטי הטענה נתמכים בציטוטים. טענות שנדחו אינן מוצגות; כשל בבדיקה מציג את המקורות ללא סיכום. בדיקת מודל היא מסנן נוסף ואינה הוכחה לאמת או לזהות האדם. הממשק שומר ומציג את הציטוט המדויק וקישורו לכל משפט; אזהרת התאמה חלשה אינה נעלמת כשקיים גם סיכום.
 
-הפרטים נשלחים לשירות החיפוש; כשמופעל Groq, הפרטים, המקטעים והטענות נשלחים גם לשירות הסיכום והאימות. אין מסד נתונים או היסטוריית חיפושים באפליקציה. `miani.retrieval` מתעד ספירות וזמנים ללא השמות והשאלות עצמם.
+הפרטים נשלחים לשירות החיפוש; כשמופעל Groq, הפרטים, המקטעים והטענות נשלחים גם לשירות הסיכום והאימות. אין מסד נתונים או היסטוריה קבועה; תוצאות נשמרות זמנית בזיכרון כמפורט בהמשך. `miani.retrieval` מתעד ספירות וזמנים ללא השמות והשאלות עצמם.
 
 הפניות לחומר הקורס: שיעור 1, שקופיות 47/54/63/64 (יחידות טקסט, טוקניזציה ונרמול); שיעור 2, שקופיות 7/35 (ספירה והתאמה); שיעור 4, שקופיות 24–25 (BM25), 79/85/91 (מערך הערכה, MRR ו־P@K); שיעור 7, שקופיות 21/26/29–31 (אחזור ברשת, כפילויות וחילוץ עמודים). הרחבת חיפוש אינה מימוש Rocchio או WordNet; אימות טענות והחלטות הממשק הם רכיבי הנדסה של הפרויקט.
 
@@ -68,3 +68,11 @@ $env:GROQ_API_KEY = Read-Host 'Groq API key' -MaskInput
 ## פריסה ב־Railway
 
 מקשרים שירות למאגר GitHub. ה־Dockerfile בונה את React ומעתיק את התוצאה לשרת FastAPI. ברירת המחדל של הקונטיינר מאזינה לפורט `PORT` של Railway. בדיקת התקינות משתמשת ב־`/health`. מגדירים `GROQ_API_KEY` במשתני השירות ומייצרים דומיין ציבורי תחת **Settings → Networking**.
+
+## Consistent person summaries
+
+The default search backend is pinned to Bing instead of randomized auto selection. Successful retrieval/evidence snapshots and verified reports are kept in bounded process-local RAM for five minutes. Empty results and model failures are not cached, so recovery remains possible. A recent positive raw-search snapshot can bridge provider failures for up to thirty minutes; nothing is written to disk, and restarting clears snapshots. Set MIANI_CACHE_ENABLED=0 to disable this behavior. This improves repeatability within one server process; it cannot make the changing public web globally deterministic.
+
+Up to twelve candidates are ranked initially and up to ten pages are read before the final five sources are chosen. BM25 is supplemented by name/context matches, biographical cues and small transparent authority bonuses. Clear non-human entities are rejected, and the answer model must explicitly confirm a human subject. Unknown identity remains uncertain. Context may carry across name-anchored passages from the same source. All these cues, thresholds and cache durations are application choices, not learned probabilities or values prescribed by the lectures.
+
+The UI presents one paragraph with inline source references and expandable evidence. The first supported sentence introduces the supplied name and occupation; later sentences avoid repeating the name or the same fact. Gender is never inferred from the name alone. Exact/near duplicate facts are removed and the support review also rejects semantic repetitions.

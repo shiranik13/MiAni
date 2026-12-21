@@ -18,12 +18,18 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from response_writer import english_name, write_answer
 from page_text import fetch_passages, rank_passages
 from retrieval import tokens, contains_phrase, name_quality, bm25_scores, STRONG_NAME
+from person_profiles import person_signal, authority_bonus
+from snapshots import SnapshotCache, cache_key
 
 
 FRONTEND = Path(__file__).resolve().parent / "frontend" / "dist"
 MODEL_URL = os.getenv("MODEL_URL", "http://127.0.0.1:8011/v1").rstrip("/")
 MODEL_NAME = os.getenv("MODEL_NAME", "qwen-local")
-SEARCH_BACKEND = os.getenv("SEARCH_BACKEND", "auto")
+SEARCH_BACKEND = os.getenv("SEARCH_BACKEND", "bing")
+SEARCH_SNAPSHOTS = SnapshotCache()
+REPORT_SNAPSHOTS = SnapshotCache(stale_ttl=300)
+EVIDENCE_SNAPSHOTS = SnapshotCache(stale_ttl=300)
+NAME_SNAPSHOTS = SnapshotCache(ttl=3600, stale_ttl=3600)
 EMAIL = re.compile(r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", re.I)
 PHONE = re.compile(r"(?<!\w)(?:\+?\d[ .()-]*){9,15}(?!\w)")
 log = logging.getLogger("miani.retrieval")
@@ -72,6 +78,7 @@ class Source(BaseModel):
     name_match: float = 0
     score: float = 0
     summary_eligible: bool = False
+    person_signal: int = 0
 
 
 class Evidence(BaseModel):
@@ -81,7 +88,7 @@ class Evidence(BaseModel):
 
 
 class Claim(BaseModel):
-    text: str = Field(min_length=1, max_length=260)
+    text: str = Field(min_length=1, max_length=400)
     source_ids: list[int] = Field(min_length=1, max_length=3)
     evidence: list[Evidence] = Field(default_factory=list)
 
@@ -93,12 +100,12 @@ def canonical_url(url: str) -> str:
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path or "/", urlencode(query), ""))
 
 
-def diversify(sources: list[Source], limit: int = 5) -> list[Source]:
+def diversify(sources: list[Source], limit: int = 5, per_site: int = 2) -> list[Source]:
     """Preserve relevance order; cap each website only after scoring."""
     counts = Counter()
     chosen = []
     for source in sources:
-        if counts[source.domain] >= 2:
+        if counts[source.domain] >= per_site:
             continue
         chosen.append(source)
         counts[source.domain] += 1
@@ -141,10 +148,23 @@ def search_queries(request: SearchRequest, translated: str = "") -> list[str]:
         if hints:
             queries.append(" ".join(f'"{value}"' for value in [name, *hints]))
         queries.extend([f'"{name}"', name, f'{name} {"ויקיפדיה" if re.search(r"[א-ת]", name) else "Wikipedia"}'])
-    return list(dict.fromkeys(queries))
+    # Cover every supplied spelling before spending attempts on broad expansions.
+    priority = [q for q in queries if q.count('"') > 2]
+    priority += [f'"{name}"' for name in names]
+    priority += [f'{name} {"ביוגרפיה" if re.search(r"[א-ת]", name) else "biography"}' for name in names]
+    priority += queries
+    return list(dict.fromkeys(priority))
 
 
 def search_web(request: SearchRequest, translated: str = "") -> list[Source]:
+    if os.getenv("MIANI_CACHE_ENABLED", "1") == "0":
+        return _search_web(request, translated)
+    key = cache_key([request.model_dump(), translated, SEARCH_BACKEND])
+    result, _ = SEARCH_SNAPSHOTS.load(key, lambda: _search_web(request, translated))
+    return result
+
+
+def _search_web(request: SearchRequest, translated: str = "") -> list[Source]:
     found = {}
     raw_count = 0
     dedup_count = 0
@@ -187,7 +207,7 @@ def search_web(request: SearchRequest, translated: str = "") -> list[Source]:
                         found[key] = source.model_copy(update={"url": key})
             dedup_count = len(found)
 
-    with DDGS(timeout=3) as search:
+    with DDGS(timeout=5) as search:
         collect(search, search_queries(request, translated))
         names = [tokens(n) for n in (request.name, request.alias, translated) if n]
         domains = {s.domain for s in found.values() if any(
@@ -207,30 +227,35 @@ def search_web(request: SearchRequest, translated: str = "") -> list[Source]:
     return results
 
 
-def rank_sources(request: SearchRequest, sources: list[Source], translated: str = "") -> list[Source]:
+def rank_sources(request: SearchRequest, sources: list[Source], translated: str = "", *, limit=5) -> list[Source]:
     names = [tokens(n) for n in (request.name, request.alias, translated) if n]
     hints = [(hint, tokens(hint)) for hint in (request.affiliation, request.field) if hint]
     query = " ".join((request.name, request.alias, translated, request.affiliation, request.field))
     scores = bm25_scores([f"{s.title} {s.snippet}" for s in sources], query)
     ranked = []
     for source, bm25 in zip(sources, scores):
+        human = person_signal(source.title, source.snippet, [request.name, request.alias, translated])
+        if human < 0:
+            continue
         title, snippet = tokens(source.title), tokens(source.snippet)
         quality = max((name_quality(words, name) for words in (title, snippet) for name in names), default=0)
         if not quality:
             continue
         matched = [hint for hint, phrase in hints if contains_phrase(title, phrase) or contains_phrase(snippet, phrase)]
         eligible = quality >= STRONG_NAME and len(matched) == len(hints)
-        score = bm25 + 3 * len(matched) + quality
+        title_quality = max((name_quality(title, name) for name in names), default=0)
+        score = bm25 + 3 * len(matched) + 2 * quality + title_quality + max(human, 0) + authority_bonus(source.url)
         ranked.append(source.model_copy(update={"score": score, "name_match": quality,
-                                               "matched_hints": matched, "summary_eligible": eligible}))
-    ranked.sort(key=lambda s: (not s.summary_eligible, -s.score))
+                                               "matched_hints": matched, "summary_eligible": eligible, "person_signal": human}))
+    ranked.sort(key=lambda s: (not s.summary_eligible, -s.score, canonical_url(s.url)))
     log.info("after_name_filter=%s eligible=%s", len(ranked), sum(s.summary_eligible for s in ranked))
-    return [s.model_copy(update={"id": i}) for i, s in enumerate(diversify(ranked, 5), 1)]
+    return [s.model_copy(update={"id": i}) for i, s in enumerate(diversify(ranked, limit, 3 if limit > 5 else 2), 1)]
 
 
 def compose_answer(request: SearchRequest, sources: list[Source], passages: list[tuple[int, str]]) -> list[Claim] | None:
     by_source = {source.id: source for source in sources}
-    evidence = [{"id": i, "title": by_source[source_id].title, "excerpt": text}
+    evidence = [{"id": i, "title": by_source[source_id].title, "excerpt": text,
+                 "name_match": by_source[source_id].name_match}
                 for i, (source_id, text) in enumerate(passages, 1)]
     passage_sources = {i: source_id for i, (source_id, _) in enumerate(passages, 1)}
     context = " ".join((request.alias, request.affiliation, request.field)).strip()
@@ -239,7 +264,7 @@ def compose_answer(request: SearchRequest, sources: list[Source], passages: list
         return None
     return [
         Claim(
-            text=clean_text(finding.sentence, 260),
+            text=clean_text(finding.sentence, 400),
             source_ids=list(dict.fromkeys(passage_sources[citation.source_id] for citation in finding.citations)),
             evidence=[Evidence(source_id=passage_sources[c.source_id], passage_id=c.source_id,
                                quote=clean_text(c.evidence, 430)) for c in finding.citations],
@@ -258,20 +283,89 @@ def home() -> FileResponse:
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok"}
+    return {"status": "ok", "revision": os.getenv("RAILWAY_GIT_COMMIT_SHA", "local")[:12]}
 
 
 @app.post("/api/search")
 def run_search(request: SearchRequest, response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
+    key = cache_key([request.model_dump(), MODEL_URL, MODEL_NAME, SEARCH_BACKEND,
+                     bool(os.getenv("GROQ_API_KEY")), "person-paragraph-v2"])
+    if os.getenv("MIANI_CACHE_ENABLED", "1") == "0":
+        return build_report(request)
+    result, state = REPORT_SNAPSHOTS.load(
+        key, lambda: build_report(request),
+        acceptable=lambda value: value.get("status") == "summarized" and bool(value.get("claims")),
+        stale_on_error=False,
+    )
+    response.headers["X-Result-Cache"] = state
+    return result
+
+
+def build_report(request: SearchRequest) -> dict:
     translated = ""
     if re.search(r"[א-ת]", request.name) and not re.search(r"[a-zA-Z]", request.alias):
-        translated = english_name(request.name, MODEL_URL, MODEL_NAME)
-    sources = rank_sources(request, search_web(request, translated), translated)
+        if os.getenv("MIANI_CACHE_ENABLED", "1") == "0":
+            translated = english_name(request.name, MODEL_URL, MODEL_NAME)
+        else:
+            translated, _ = NAME_SNAPSHOTS.load(
+                cache_key([request.name, MODEL_URL, MODEL_NAME, bool(os.getenv("GROQ_API_KEY"))]),
+                lambda: english_name(request.name, MODEL_URL, MODEL_NAME))
+    if os.getenv("MIANI_CACHE_ENABLED", "1") == "0":
+        sources, selected = retrieve_evidence(request, translated)
+    else:
+        key = cache_key([request.model_dump(), translated, SEARCH_BACKEND])
+        (sources, selected), _ = EVIDENCE_SNAPSHOTS.load(
+            key, lambda: retrieve_evidence(request, translated),
+            acceptable=lambda pair: bool(pair[1]), stale_on_error=False)
     if not sources:
         return {"status": "empty", "sources": [], "claims": []}
     hint_count = sum(bool(hint) for hint in (request.affiliation, request.field))
+    claims = compose_answer(request, sources, selected) if selected else []
+    weak = any(not source.summary_eligible for source in sources)
+    return {
+        "status": "model_unavailable" if claims is None else "summarized" if claims else "weak_match" if weak else "no_summary",
+        "name_only": hint_count == 0,
+        "weak_match": weak,
+        "search_limited": True,
+        "sources": sources,
+        "claims": claims or [],
+        "summary": " ".join(claim.text for claim in claims or []),
+        "source_count": len(sources),
+        "domain_count": len({source.domain for source in sources}),
+    }
+
+
+def retrieve_evidence(request: SearchRequest, translated: str = ""):
+    sources = rank_sources(request, search_web(request, translated), translated, limit=12)
+    if not sources:
+        return [], []
     pages = fetch_passages(sources)
+    names = [n for n in (request.name, request.alias, translated) if n]
+    # Rerank downloaded content before choosing the final five, so a promising
+    # biography is not discarded solely because its search snippet is short.
+    documents = []
+    for source in sources:
+        chunks = pages.get(source.id, [])
+        text = " ".join(chunks)
+        human = person_signal(source.title, text or source.snippet, names)
+        if human < 0:
+            continue
+        matching = [chunk for chunk in chunks if any(name_quality(tokens(chunk), tokens(n)) >= STRONG_NAME for n in names)]
+        hints_matched = [h for h in (request.affiliation, request.field) if h and any(
+            contains_phrase(tokens(chunk), tokens(h)) for chunk in matching)]
+        documents.append((source, matching, human, hints_matched))
+    body_scores = bm25_scores([" ".join(chunks) for _, chunks, _, _ in documents],
+                             " ".join((*names, request.affiliation, request.field)))
+    rescored = [source.model_copy(update={
+        "score": source.score + score + max(human, 0) + 2 * len(matched),
+        "person_signal": human,
+    }) for (source, _, human, matched), score in zip(documents, body_scores)]
+    rescored.sort(key=lambda source: (-source.score, source.url))
+    sources = diversify(rescored, 5)
+    if not sources:
+        return [], []
+    pages = {source.id: pages.get(source.id, []) for source in sources}
     # Recheck identity/context in the actual passage, not a distant page title.
     names = [n for n in (request.name, request.alias, translated) if n]
     hints = [h for h in (request.affiliation, request.field) if h]
@@ -283,15 +377,4 @@ def run_search(request: SearchRequest, response: Response) -> dict:
         best.setdefault(source_id, text)
     sources = [s.model_copy(update={"snippet": clean_text(best.get(s.id, s.snippet), 1400)}) for s in sources]
     log.info("sent_to_model=%s passages=%s", len(eligible_ids), len(selected))
-    claims = compose_answer(request, sources, selected) if selected else []
-    weak = any(not source.summary_eligible for source in sources)
-    return {
-        "status": "model_unavailable" if claims is None else "summarized" if claims else "weak_match" if weak else "no_summary",
-        "name_only": hint_count == 0,
-        "weak_match": weak,
-        "search_limited": True,
-        "sources": sources,
-        "claims": claims or [],
-        "source_count": len(sources),
-        "domain_count": len({source.domain for source in sources}),
-    }
+    return sources, selected

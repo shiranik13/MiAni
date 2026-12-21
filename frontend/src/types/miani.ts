@@ -39,6 +39,7 @@ export interface ClaimItem {
 }
 
 export interface SearchReport {
+  summary?: string;
   status: ReportStatus;
   name_only?: boolean;
   weak_match?: boolean;

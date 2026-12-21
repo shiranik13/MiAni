@@ -18,12 +18,18 @@ def source(title, snippet, domain='example.org', id=0):
 
 
 def chat(data):
+    if 'findings' in data:
+        data = {'subject_type': 'person', **data}
     response = Mock()
     response.json.return_value = {'choices': [{'message': {'content': json.dumps(data)}}]}
     return response
 
 
 class BetaRetrievalTests(unittest.TestCase):
+    def setUp(self):
+        cache = patch.dict('os.environ', {'MIANI_CACHE_ENABLED': '0'})
+        cache.start()
+        self.addCleanup(cache.stop)
     def test_offline_metrics_have_known_values(self):
         result = evaluate([{'relevant': ['a'], 'rankings': {'baseline': ['x', 'a'], 'candidate': ['a']}},
                            {'relevant': ['b'], 'rankings': {'baseline': [], 'candidate': ['x', 'b']}}])
@@ -124,7 +130,7 @@ class BetaRetrievalTests(unittest.TestCase):
 
 class BetaAnswerTests(unittest.TestCase):
     def setUp(self):
-        self.env = patch.dict('os.environ', {'GROQ_API_KEY': ''})
+        self.env = patch.dict('os.environ', {'GROQ_API_KEY': '', 'MIANI_CACHE_ENABLED': '0'})
         self.env.start()
         self.addCleanup(self.env.stop)
         self.quote = 'Dana Cohen attended a conference.'
@@ -151,6 +157,12 @@ class BetaAnswerTests(unittest.TestCase):
         evidence = [{'id': 1, 'title': 'Dana Cohen won a prize.', 'excerpt': self.quote}]
         with patch('response_writer.httpx.post', return_value=chat(self.finding('Dana Cohen won a prize.', 'Dana Cohen won a prize.'))) as post:
             self.assertEqual(write_answer('Dana Cohen', evidence, 'http://model', 'mock'), [])
+        post.assert_called_once()
+
+    def test_model_identified_nonperson_cannot_produce_a_biography(self):
+        data = {'subject_type':'not_person', **self.finding(self.quote)}
+        with patch('response_writer.httpx.post',return_value=chat(data)) as post:
+            self.assertEqual(write_answer('Dana Cohen',self.evidence,'http://model','mock'),[])
         post.assert_called_once()
 
     def test_pipeline_retains_warning_and_correct_evidence_mapping(self):

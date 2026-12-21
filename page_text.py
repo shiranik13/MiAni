@@ -7,6 +7,7 @@ from collections import Counter
 import httpx
 import trafilatura
 from retrieval import tokens as words, name_quality, contains_phrase, bm25_scores, STRONG_NAME
+from person_profiles import person_signal
 
 log = logging.getLogger("miani.retrieval")
 
@@ -65,7 +66,7 @@ def fetch_passages(sources):
                 except Exception as exc:
                     log.warning("Page extraction failed for source %s: %s", source.id, type(exc).__name__)
                     return source.id, passages(source.snippet)
-            return dict(await asyncio.gather(*(fetch(source) for source in sources[:5])))
+            return dict(await asyncio.gather(*(fetch(source) for source in sources[:10])))
     return asyncio.run(fetch_all())
 
 
@@ -74,13 +75,24 @@ def rank_passages(pages, query, limit=8, *, names=None, hints=()):
     scores = bm25_scores([text for _, text in items], query)
     name_tokens = [words(name) for name in names or ()]
     hint_tokens = [words(hint) for hint in hints]
+    # Context may be stated in the person's introduction but omitted from a later
+    # paragraph about their work. Only name-anchored passages establish context;
+    # an unrelated paragraph elsewhere on the page cannot establish identity.
+    anchored_context = {}
+    for sid, text in items:
+        text_words = words(text)
+        if name_tokens and max(name_quality(text_words, name) for name in name_tokens) >= STRONG_NAME:
+            anchored_context.setdefault(sid, set()).update(
+                i for i, hint in enumerate(hint_tokens) if contains_phrase(text_words, hint))
     ranked, seen = [], set()
     for (sid, text), score in zip(items, scores):
         tokens = words(text)
         if name_tokens:
             if max(name_quality(tokens, name) for name in name_tokens) < STRONG_NAME:
                 continue
-            if not all(contains_phrase(tokens, hint) for hint in hint_tokens):
+            if len(anchored_context.get(sid, set())) != len(hint_tokens):
+                continue
+            if person_signal('', text, names or ()) < 0:
                 continue
         elif not set(tokens).intersection(words(query)):
             continue
@@ -88,8 +100,10 @@ def rank_passages(pages, query, limit=8, *, names=None, hints=()):
         if key in seen:
             continue
         seen.add(key)
+        score += sum(contains_phrase(tokens, hint) for hint in hint_tokens)
+        score += max(0, person_signal('', text, names or ()))
         ranked.append((sid, text, score))
-    ranked.sort(key=lambda item: -item[2])
+    ranked.sort(key=lambda item: (-item[2], item[0], item[1]))
     chosen, counts = [], Counter()
     for sid, text, _ in ranked:
         if counts[sid] < 3:
