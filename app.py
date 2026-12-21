@@ -244,7 +244,7 @@ def rank_sources(request: SearchRequest, sources: list[Source], translated: str 
     scores = bm25_scores([f"{s.title} {s.snippet}" for s in sources], query)
     ranked = []
     for source, bm25 in zip(sources, scores):
-        if generic_people_index(source.title, source.snippet):
+        if generic_people_index(source.title, source.snippet, source.url):
             continue
         human = person_signal(source.title, source.snippet, [request.name, request.alias, translated])
         if human < 0:
@@ -367,7 +367,7 @@ def retrieve_evidence(request: SearchRequest, translated: str = ""):
     for source in sources:
         chunks = pages.get(source.id, [])
         text = " ".join(chunks)
-        if generic_people_index(source.title, text or source.snippet):
+        if generic_people_index(source.title, text or source.snippet, source.url):
             continue
         human = person_signal(source.title, text or source.snippet, names)
         if human < 0:

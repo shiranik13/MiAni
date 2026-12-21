@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 import app as application
 from app import Source, SearchRequest, rank_sources
 from snapshots import SnapshotCache
-from person_profiles import person_signal
+from person_profiles import person_signal, generic_people_index
 from page_text import rank_passages
 from response_writer import DraftFinding, DraftAnswer, distinct_findings, paragraph_flow, parse_draft, exact_evidence
 from response_writer import PersonNotEstablished
@@ -150,6 +150,11 @@ class PersonAndRankingTests(unittest.TestCase):
 
 
 class ParagraphTests(unittest.TestCase):
+    def test_localized_name_indexes_excluded_but_individual_records_kept(self):
+        self.assertTrue(generic_people_index('História da família de Moshe Hakman', 'Acesse nossa coleção',
+                                            'https://www.myheritage.com.br/names/moshe_hakman'))
+        self.assertFalse(generic_people_index('Moshe Hakman, 1930–2020', 'Moshe Hakman was a teacher.',
+                                             'https://www.myheritage.com/research/collection-1/record-234'))
     def test_hebrew_past_verb_does_not_get_nominal_copula(self):
         result = paragraph_flow([finding('משה הקמן הוא שימש במשך שנים כרכז מגמת קולנוע.')], 'משה הקמן')
         self.assertEqual(result[0].sentence, 'משה הקמן שימש במשך שנים כרכז מגמת קולנוע.')

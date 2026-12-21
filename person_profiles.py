@@ -25,12 +25,19 @@ DIRECT_ENTITY = re.compile(
     r'עיר|כפר|מסעדה|מלון|מוזיאון|פארק|רחוב|חברה|מותג|מוצר|תוכנה|להקה|קבוצה|מכללה|אוניברסיטה|מוסד|נחל|נהר|יער)\b', re.I)
 
 
-def generic_people_index(title, text):
+def generic_people_index(title, text, url=''):
     """Exclude name-substituted search landing pages, not individual records.
 
     These templates establish neither an event nor an identified biography.
     Do not exclude an entire genealogy site: actual records may be useful.
     """
+    from urllib.parse import urlsplit
+    parsed = urlsplit(url)
+    # The same name-index template is localized into many languages. Match
+    # its route rather than trying to enumerate every translation or blocking
+    # individual historical records from the service.
+    if re.fullmatch(r'(?:www\.)?myheritage\.[a-z.]+', parsed.hostname or '') and parsed.path.startswith('/names/'):
+        return True
     return bool(re.search(
         r'\bsearch\s+.{0,100}\s+obituaries\s+and\s+funeral\s+services\b|'
         r'\bfamily\s+history\s+(?:&|and)\s+historical\s+records\b|'
