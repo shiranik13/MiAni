@@ -75,6 +75,18 @@ class SnapshotTests(unittest.TestCase):
 
 
 class PersonAndRankingTests(unittest.TestCase):
+    def test_ordinary_name_is_searched_on_web_index_before_wikipedia(self):
+        from app import _search_web
+        hit={'title':'ענבר קציר — עורכת דין','body':'ענבר קציר היא עורכת דין המתמחה במשפט מסחרי.',
+             'href':'https://example.org/people/inbar'}
+        search=Mock()
+        search.text.return_value=[hit]
+        with patch('app.DDGS') as ddgs:
+            ddgs.return_value.__enter__.return_value=search
+            results=_search_web(SearchRequest(name='ענבר קציר'))
+        self.assertEqual(search.text.call_args_list[0].kwargs['backend'],'yahoo')
+        self.assertTrue(rank_sources(SearchRequest(name='ענבר קציר'),results))
+
     def test_wikipedia_discussion_is_not_a_biographical_source(self):
         from app import source_from_hit
         self.assertIsNone(source_from_hit({'href':'https://he.wikipedia.org/wiki/%D7%A9%D7%99%D7%97%D7%94:Name',

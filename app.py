@@ -25,7 +25,7 @@ from snapshots import SnapshotCache, cache_key
 FRONTEND = Path(__file__).resolve().parent / "frontend" / "dist"
 MODEL_URL = os.getenv("MODEL_URL", "http://127.0.0.1:8011/v1").rstrip("/")
 MODEL_NAME = os.getenv("MODEL_NAME", "qwen-local")
-SEARCH_BACKEND = os.getenv("SEARCH_BACKEND", "wikipedia,brave,yahoo")
+SEARCH_BACKEND = os.getenv("SEARCH_BACKEND", "yahoo")
 SEARCH_SNAPSHOTS = SnapshotCache()
 REPORT_SNAPSHOTS = SnapshotCache(stale_ttl=300)
 EVIDENCE_SNAPSHOTS = SnapshotCache(stale_ttl=300)
@@ -179,7 +179,7 @@ def _search_web(request: SearchRequest, translated: str = "") -> list[Source]:
     query_limit = 8
     time_budget = 20
 
-    def collect(search, queries):
+    def collect(search, queries, backend=SEARCH_BACKEND):
         nonlocal raw_count, dedup_count, successes, attempts
         for index, query in enumerate(queries, 1):
             if attempts >= query_limit or time.monotonic() - started >= time_budget:
@@ -191,7 +191,7 @@ def _search_web(request: SearchRequest, translated: str = "") -> list[Source]:
                     break
                 attempts += 1
                 try:
-                    hits = list(search.text(query, max_results=15, region=region, backend=SEARCH_BACKEND))
+                    hits = list(search.text(query, max_results=15, region=region, backend=backend))
                     break
                 except (DDGSException, OSError, TimeoutError) as exc:
                     log.warning("DDGS query %s attempt %s failed: %s", index, attempt + 1, type(exc).__name__)
@@ -222,6 +222,11 @@ def _search_web(request: SearchRequest, translated: str = "") -> list[Source]:
                      for suffix in (("ראיון", "חדשות", "אתר רשמי") if re.search(r"[א-ת]", name)
                                     else ("interview", "news", "official site"))]
             collect(search, [q for q in extra if q not in search_queries(request, translated)])
+        # A broad web index must run before encyclopaedic fallback. DDGS's
+        # multi-backend aggregation can finish with sparse Wikipedia results
+        # while the ordinary-name results from the web provider are omitted.
+        if not domains and attempts < query_limit and time.monotonic() - started < time_budget:
+            collect(search, [f'"{request.name}"'], backend='wikipedia')
     results = list(found.values())
     log.info("retrieval after_ddgs=%s after_url_dedup=%s elapsed=%.2f attempts=%s",
              raw_count, dedup_count, time.monotonic() - started, attempts)
