@@ -12,7 +12,9 @@ PERSON_CUE = re.compile(
     r'biography|biographical|teaches|taught|studied|graduated|founder|ceo|director|'
     r'נולד|נולדה|נפטר|נפטרה|חוקר|חוקרת|מרצה|פרופסור|פרופ|סופר|סופרת|'
     r'עיתונאי|עיתונאית|שחקן|שחקנית|זמר|זמרת|מדען|מדענית|אדריכל|אדריכלית|'
-    r'מייסד|מייסדת|מהנדס|מהנדסת|מלמד|מלמדת|חוקרת|למד|למדה|יליד|ילידת|עורך דין|עורכת דין|מנהלת|מנהל|הוא|היא)\b', re.I)
+    r'מייסד|מייסדת|מהנדס|מהנדסת|מלמד|מלמדת|חוקרת|למד|למדה|יליד|ילידת|'
+    r'בוגר|בוגרת|יוצר|יוצרת|במאי|במאית|אנימטור|אנימטורית|מדריך|מדריכה|'
+    r'עורך דין|עורכת דין|מנהלת|מנהל|הוא|היא)\b', re.I)
 NON_PERSON = re.compile(
     r'\b(?:restaurant|hotel|museum|neighborhood|neighbourhood|municipality|city|village|'
     r'park|street|river|mountain|forest|shopping|shoes|store|software|platform|product|corporation|company|brand|band|team|'

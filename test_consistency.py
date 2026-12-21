@@ -75,19 +75,26 @@ class SnapshotTests(unittest.TestCase):
 
 
 class PersonAndRankingTests(unittest.TestCase):
+    def test_graduate_credit_establishes_person_without_job_title(self):
+        self.assertEqual(person_signal('סרטה של דנה כהן התקבל לפסטיבל',
+                                       'ברכות לדנה כהן, בוגרת אנימציה, שסרטה התקבל לפסטיבל.', ['דנה כהן']), 1)
+
     def test_empty_primary_provider_uses_independent_index_within_budget(self):
         from app import _search_web
         hit = {'title':'Dana Cohen — researcher', 'body':'Dana Cohen is a researcher at a university.',
                'href':'https://example.org/dana'}
         search = Mock()
-        search.text.side_effect = lambda *args, **kwargs: [hit] if kwargs['backend'] == 'google' else []
+        search.text.side_effect = lambda *args, **kwargs: [hit] if kwargs['backend'] == 'brave,mojeek,startpage' else []
         with patch('app.DDGS') as ddgs:
             ddgs.return_value.__enter__.return_value = search
             sources = _search_web(SearchRequest(name='Dana Cohen'))
         self.assertEqual(len(sources), 1)
         self.assertLessEqual(search.text.call_count, 8)
         self.assertEqual(search.text.call_args_list[0].kwargs['backend'], 'yahoo')
-        self.assertIn('google', [call.kwargs['backend'] for call in search.text.call_args_list[:4]])
+        self.assertIn('brave,mojeek,startpage', [call.kwargs['backend'] for call in search.text.call_args_list[:4]])
+        from ddgs.engines import ENGINES
+        for call in search.text.call_args_list:
+            self.assertTrue(set(call.kwargs['backend'].split(',')) <= set(ENGINES['text']))
     def test_ordinary_name_is_searched_on_web_index_before_wikipedia(self):
         from app import _search_web
         hit={'title':'ענבר קציר — עורכת דין','body':'ענבר קציר היא עורכת דין המתמחה במשפט מסחרי.',

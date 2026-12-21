@@ -221,8 +221,8 @@ def _search_web(request: SearchRequest, translated: str = "") -> list[Source]:
                 name_quality(words, name) >= STRONG_NAME for words in (tokens(s.title), tokens(s.snippet)) for name in names)}
         # Reserve calls for an independent index before spending the entire
         # budget on variants at a provider that may be returning empty pages.
-        if len(matching_domains()) < 3 and SEARCH_BACKEND != 'google':
-            collect(search, queries[:2], backend='google')
+        if len(matching_domains()) < 3 and SEARCH_BACKEND != 'brave,mojeek,startpage':
+            collect(search, queries[:2], backend='brave,mojeek,startpage')
         collect(search, queries[2:])
         domains = matching_domains()
         if len(domains) < 3:

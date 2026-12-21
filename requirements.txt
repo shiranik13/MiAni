@@ -1,6 +1,6 @@
 fastapi>=0.115,<1
 uvicorn>=0.30,<1
-ddgs>=9,<10
+ddgs==9.16.1
 httpx>=0.27,<1
 trafilatura>=2,<3
 tldextract>=5,<6
