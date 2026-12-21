@@ -328,6 +328,10 @@ def build_report(request: SearchRequest) -> dict:
     hint_count = sum(bool(hint) for hint in (request.affiliation, request.field))
     try:
         claims = compose_answer(request, sources, selected) if selected else []
+        # Retry an unusable draft once against identical evidence. Never relax
+        # verification or retry a non-human classification as a human.
+        if claims == [] and selected and any(source.person_signal > 0 and source.summary_eligible for source in sources):
+            claims = compose_answer(request, sources, selected)
     except PersonNotEstablished:
         return {"status": "unconfirmed_person", "sources": [], "claims": [], "summary": ""}
     weak = any(not source.summary_eligible for source in sources)

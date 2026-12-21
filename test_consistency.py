@@ -230,6 +230,20 @@ class ReportCacheTests(unittest.TestCase):
         self.assertEqual(result['status'],'unconfirmed_person')
         self.assertEqual(result['sources'],[])
 
+    def test_empty_model_attempt_recovers_inside_the_same_request(self):
+        from app import Claim
+        source=Source(id=1,title='Dana Cohen',snippet='Dana Cohen is a scientist.',
+                      url='https://example.org/profile',domain='example.org',person_signal=1,summary_eligible=True)
+        with patch('app.retrieve_evidence',return_value=([source],[(1,source.snippet)])) as retrieve, \
+             patch('app.compose_answer',side_effect=[[],[Claim(text=source.snippet,source_ids=[1])]]) as compose:
+            first=self.client.post('/api/search',json={'name':'Dana Cohen'})
+            second=self.client.post('/api/search',json={'name':'Dana Cohen'})
+        self.assertEqual(first.json()['status'],'summarized')
+        self.assertEqual(first.json(),second.json())
+        self.assertEqual(second.headers['X-Result-Cache'],'hit')
+        self.assertEqual(compose.call_count,2)
+        retrieve.assert_called_once()
+
 
 if __name__=='__main__':
     unittest.main()
