@@ -19,7 +19,7 @@ export const answerCopy = {
     statuses: {
       name_only: 'ייתכנו אזכורים של אנשים עם אותו שם.',
       weak_match:
-        'חלק מהאזכורים עשויים להתייחס לאנשים אחרים. הסיכום כולל רק קטעים שהתאימו לפרטים שהזנתם.',
+        'חלק מהאזכורים עשויים להתייחס לאנשים אחרים. פרטי דיוק נוספים יכולים לעזור להבחין ביניהם.',
       model_unavailable: 'הסיכום לא נטען הפעם. אפשר לפתוח את המקורות.',
       no_summary:
         'מצאנו אזכורים, אבל אין בקטעים מספיק מידע כדי לסכם מה נאמר על האדם שחיפשתם.',
@@ -32,7 +32,7 @@ export const answerCopy = {
     statuses: {
       name_only: 'Some mentions may refer to other people with the same name.',
       weak_match:
-        'Some mentions may refer to other people. The summary uses only passages matching your details.',
+        'Some mentions may refer to other people. Additional search details can help distinguish them.',
       model_unavailable: 'The summary did not load, but the sources are available.',
       no_summary: 'The excerpts do not give us enough to say more.',
     },

@@ -213,10 +213,18 @@ def _search_web(request: SearchRequest, translated: str = "") -> list[Source]:
             dedup_count = len(found)
 
     with DDGS(timeout=5) as search:
-        collect(search, search_queries(request, translated))
+        queries = search_queries(request, translated)
+        collect(search, queries[:2])
         names = [tokens(n) for n in (request.name, request.alias, translated) if n]
-        domains = {s.domain for s in found.values() if any(
-            name_quality(words, name) >= 0.8 for words in (tokens(s.title), tokens(s.snippet)) for name in names)}
+        def matching_domains():
+            return {s.domain for s in found.values() if not generic_people_index(s.title, s.snippet, s.url) and any(
+                name_quality(words, name) >= STRONG_NAME for words in (tokens(s.title), tokens(s.snippet)) for name in names)}
+        # Reserve calls for an independent index before spending the entire
+        # budget on variants at a provider that may be returning empty pages.
+        if len(matching_domains()) < 3 and SEARCH_BACKEND != 'google':
+            collect(search, queries[:2], backend='google')
+        collect(search, queries[2:])
+        domains = matching_domains()
         if len(domains) < 3:
             extra = [f"{name} {suffix}" for name in dict.fromkeys(n for n in (request.name, request.alias, translated) if n)
                      for suffix in (("ראיון", "חדשות", "אתר רשמי") if re.search(r"[א-ת]", name)

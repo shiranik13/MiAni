@@ -97,7 +97,7 @@ class SearchTests(unittest.TestCase):
                  "body": "Dana Cohen teaches."} for n in range(3)]
         hits.append({"href": "https://another.org/person", "title": "Dana Cohen", "body": "Dana Cohen teaches."})
         search = Mock()
-        search.text.side_effect = [DDGSException("temporary"), hits, [], [], []]
+        search.text.side_effect = [DDGSException("temporary"), hits] + [[] for _ in range(6)]
         with (patch("app.DDGS") as ddgs, patch("app.search_queries", return_value=["Dana Cohen"]),
               patch("app.time.sleep")):
             ddgs.return_value.__enter__.return_value = search

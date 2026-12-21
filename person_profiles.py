@@ -38,6 +38,8 @@ def generic_people_index(title, text, url=''):
     # individual historical records from the service.
     if re.fullmatch(r'(?:www\.)?myheritage\.[a-z.]+', parsed.hostname or '') and parsed.path.startswith('/names/'):
         return True
+    if title.startswith('חוות דעת על ') and re.search(r'עוד אין כאן חוות דעת|הוספת חוות דעת|הציון ייפתח|הציון של .* ייפתח', text):
+        return True
     return bool(re.search(
         r'\bsearch\s+.{0,100}\s+obituaries\s+and\s+funeral\s+services\b|'
         r'\bfamily\s+history\s+(?:&|and)\s+historical\s+records\b|'

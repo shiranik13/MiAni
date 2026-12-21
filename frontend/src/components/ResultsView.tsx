@@ -208,7 +208,8 @@ export function ResultsView({
     ? [
         report.name_only && !report.weak_match && statuses.name_only,
         report.weak_match && report.status !== 'weak_match' && statuses.weak_match,
-        statuses[report.status as keyof typeof statuses],
+        report.status !== 'no_summary' && statuses[report.status as keyof typeof statuses],
+        report.claims.length === 0 && report.status !== 'model_unavailable' && statuses.no_summary,
       ]
         .filter(Boolean)
         .join(' ')
