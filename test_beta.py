@@ -115,10 +115,11 @@ class BetaRetrievalTests(unittest.TestCase):
     def test_search_has_a_finite_attempt_budget(self):
         search = Mock()
         search.text.return_value = []
+        search.news.return_value = []
         with patch('app.DDGS') as ddgs, patch('app.search_queries', return_value=[str(i) for i in range(20)]):
             ddgs.return_value.__enter__.return_value = search
             self.assertEqual(search_web(SearchRequest(name='Dana Cohen')), [])
-        self.assertEqual(search.text.call_count, 8)
+        self.assertEqual(search.text.call_count + search.news.call_count, 8)
 
     def test_fetch_failure_uses_search_excerpt(self):
         item = source('Dana Cohen', 'Dana Cohen teaches science.', id=1)

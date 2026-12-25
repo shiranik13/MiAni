@@ -89,6 +89,7 @@ class PersonAndRankingTests(unittest.TestCase):
         hit = {'title':'Dana Cohen — researcher', 'body':'Dana Cohen is a researcher at a university.',
                'href':'https://example.org/dana'}
         search = Mock()
+        search.news.return_value = []
         search.text.side_effect = lambda *args, **kwargs: [hit] if kwargs['backend'] == 'brave,mojeek,startpage' else []
         with patch('app.DDGS') as ddgs:
             ddgs.return_value.__enter__.return_value = search
@@ -105,6 +106,7 @@ class PersonAndRankingTests(unittest.TestCase):
         hit={'title':'ענבר קציר — עורכת דין','body':'ענבר קציר היא עורכת דין המתמחה במשפט מסחרי.',
              'href':'https://example.org/people/inbar'}
         search=Mock()
+        search.news.return_value=[]
         search.text.return_value=[hit]
         with patch('app.DDGS') as ddgs:
             ddgs.return_value.__enter__.return_value=search
