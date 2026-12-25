@@ -25,6 +25,7 @@ export interface SourceItem {
   name_match?: number;
   score?: number;
   summary_eligible: boolean;
+  published_at?: string | null;
 }
 
 export interface EvidenceItem {
@@ -40,6 +41,7 @@ export interface ClaimItem {
 }
 
 export interface SearchReport {
+  suggested_name?: string | null;
   summary?: string;
   status: ReportStatus;
   name_only?: boolean;

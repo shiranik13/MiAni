@@ -257,6 +257,13 @@ export function ResultsView({
             </button>
           </div>
 
+          {report.suggested_name && (
+            <p className="mb-4 text-[0.88rem] text-[var(--color-ink-muted)]">
+              {language === 'he' ? 'נבדק גם איות אפשרי נוסף: ' : 'Also searched a possible spelling: '}
+              <bdi>{report.suggested_name}</bdi>
+            </p>
+          )}
+
           {/* A single readable paragraph; per-sentence evidence remains available. */}
           {report.claims.length > 0 && (
             <div className="mb-6">
@@ -353,6 +360,9 @@ export function ResultsView({
 
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.8rem] text-[var(--color-ink-muted)]">
                         <bdi>{source.domain}</bdi>
+                        {source.published_at && (
+                          <span>{new Date(source.published_at).toLocaleDateString(language === 'he' ? 'he-IL' : 'en-GB')}</span>
+                        )}
                         {!source.summary_eligible && (
                           <>
                             <span aria-hidden="true">·</span>
