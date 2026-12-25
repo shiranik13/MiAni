@@ -6,6 +6,8 @@ import re
 import time
 import unicodedata
 from collections import Counter
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -73,11 +75,14 @@ class Source(BaseModel):
     matched_hints: list[str] = Field(default_factory=list)
     name_match: float = 0
     score: float = 0
+    published_at: str | None = None
+    kind: str = "web"
 
 
 class Claim(BaseModel):
     text: str = Field(min_length=1, max_length=260)
     source_ids: list[int] = Field(min_length=1, max_length=3)
+    conflict: bool = False
 
 
 def tokens(value: str) -> list[str]:
@@ -138,6 +143,38 @@ def diversify(sources: list[Source], limit: int = 5) -> list[Source]:
     return (first + rest)[:limit]
 
 
+CONTEXT_STOPWORDS = set("""
+של את על עם הוא היא היה היתה גם או כי לא בו בו נולד נולדה בשם המכונה וכן בין עד מן
+הוא היה משנת שנים ישראל ישראלי ישראלית ויקיפדיה הערך מידע אדם ראש העיר
+the and for from with was were has his her born also who is an of in to a at by
+wikipedia article person name israel israeli
+""".split())
+
+
+def automatic_context(request: SearchRequest, sources: list[Source], translated: str = "") -> list[str]:
+    if request.affiliation or request.field or not sources:
+        return []
+    names = [tokens(n) for n in (request.name, request.alias, translated) if n]
+    eligible = [s for s in sources if max(
+        (name_quality(words, name) for words in (tokens(s.title), tokens(s.snippet)) for name in names),
+        default=0) >= 0.8]
+    if not eligible:
+        return []
+    # Prefer a directly matching Wikipedia article over a list or disambiguation page.
+    def priority(source):
+        title = source.title.casefold()
+        ambiguous = any(marker in title for marker in ("disambiguation", "פירושונים", "may refer to"))
+        wiki = source.domain == "wikipedia.org" and not ambiguous
+        return (wiki, max((name_quality(tokens(source.title), n) for n in names), default=0))
+
+    seed = max(eligible, key=priority)
+    excluded = CONTEXT_STOPWORDS | {word for name in names for word in name}
+    words = tokens(seed.title + " " + seed.snippet)
+    counts = Counter(word for word in words if len(word) >= 3 and word.isalpha() and word not in excluded)
+    first = {word: words.index(word) for word in counts}
+    return sorted(counts, key=lambda word: (-counts[word], first[word]))[:8]
+
+
 def clean_text(value: str, limit: int) -> str:
     value = html.unescape(re.sub(r"</?(?:b|strong|em|span|mark)\b[^>]*>", "", value, flags=re.I))
     value = PHONE.sub("[…]", EMAIL.sub("[…]", value))
@@ -145,9 +182,45 @@ def clean_text(value: str, limit: int) -> str:
     return " ".join(value.split())[:limit]
 
 
+def clean_title(value: str) -> str:
+    # Some search hits concatenate adjacent result titles without a separator.
+    value = re.split(r"(?<=Wikipedia)(?=[A-Zא-ת])|(?<=ויקיפדיה)(?=[א-ת])|\.{3,}(?=\s*[A-Zא-ת])",
+                     clean_text(value, 500), maxsplit=1, flags=re.I)[0]
+    return value.strip(" |–-")[:160]
+
+
+def publication_date(value) -> str | None:
+    if not value:
+        return None
+    try:
+        date = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(str(value))
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if date.tzinfo is None:
+        date = date.replace(tzinfo=timezone.utc)
+    date = date.astimezone(timezone.utc)
+    return date.isoformat() if date <= datetime.now(timezone.utc) else None
+
+
+def freshness_bonus(value: str | None) -> float:
+    date = publication_date(value)
+    if not date:
+        return 0
+    age = (datetime.now(timezone.utc) - datetime.fromisoformat(date)).days
+    return 1.0 if age <= 30 else 0.6 if age <= 180 else 0.3 if age <= 365 else 0
+
+
+def hebrew_share(text: str) -> float:
+    letters = [char for char in text if char.isalpha()]
+    return sum("א" <= char <= "ת" for char in letters) / len(letters) if letters else 0
+
+
 def source_from_hit(hit: dict) -> Source | None:
     try:
-        parsed = urlsplit(hit.get("href", ""))
+        parsed = urlsplit(hit.get("href") or hit.get("url") or "")
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username:
             return None
     except (TypeError, ValueError):
@@ -157,10 +230,12 @@ def source_from_hit(hit: dict) -> Source | None:
     domain = domain_parts(parsed.hostname).top_domain_under_public_suffix or parsed.hostname
     return Source(
         id=0,
-        title=clean_text(hit.get("title", "") or parsed.hostname, 160),
+        title=clean_title(hit.get("title", "") or parsed.hostname),
         url=urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, "")),
         domain=domain,
         snippet=clean_text(hit.get("body", "") or "", 430),
+        published_at=publication_date(hit.get("date")),
+        kind="news" if hit.get("_kind") == "news" else "web",
     )
 
 
@@ -181,14 +256,16 @@ def search_web(request: SearchRequest, translated: str = "") -> list[Source]:
     dedup_count = 0
     successes = 0
 
-    def collect(search, queries):
+    def collect(search, queries, kind="web"):
         nonlocal raw_count, dedup_count, successes
         for index, query in enumerate(queries, 1):
             region = "il-he" if re.search(r"[א-ת]", query) else "us-en"
             hits = None
             for attempt in range(2):
                 try:
-                    hits = list(search.text(query, max_results=15, region=region, backend=SEARCH_BACKEND))
+                    method = search.news if kind == "news" else search.text
+                    hits = list(method(query, max_results=15, region=region,
+                                       backend="auto" if kind == "news" else SEARCH_BACKEND))
                     break
                 except (DDGSException, OSError, TimeoutError) as exc:
                     log.warning("DDGS query %s attempt %s failed: %s", index, attempt + 1, type(exc).__name__)
@@ -202,16 +279,29 @@ def search_web(request: SearchRequest, translated: str = "") -> list[Source]:
             successes += 1
             raw_count += len(hits)
             for hit in hits:
-                source = source_from_hit(hit)
+                source = source_from_hit({**hit, "_kind": kind})
                 if source and source.snippet:
                     key = canonical_url(source.url)
                     if key not in found:
                         found[key] = source.model_copy(update={"url": key})
+                    else:
+                        previous = found[key]
+                        # Keep one title per URL and enrich it with the news date when available.
+                        found[key] = previous.model_copy(update={
+                            "published_at": previous.published_at or source.published_at,
+                            "kind": "news" if kind == "news" else previous.kind,
+                        })
             dedup_count = len(found)
 
     with DDGS(timeout=5) as search:
         collect(search, search_queries(request, translated))
         names = [tokens(n) for n in (request.name, request.alias, translated) if n]
+        news_queries = [
+            f"{name} {suffix}"
+            for name in dict.fromkeys(n for n in (request.name, request.alias, translated) if n)
+            for suffix in (("חדשות", "כתב אישום") if re.search(r"[א-ת]", name) else ("news", "indictment"))
+        ]
+        collect(search, news_queries, "news")
         domains = {s.domain for s in found.values() if any(
             name_quality(words, name) >= 0.8 for words in (tokens(s.title), tokens(s.snippet)) for name in names)}
         if len(domains) < 3:
@@ -234,8 +324,10 @@ def search_web(request: SearchRequest, translated: str = "") -> list[Source]:
     return results
 
 
-def rank_sources(request: SearchRequest, sources: list[Source], translated: str = "") -> list[Source]:
+def rank_sources(request: SearchRequest, sources: list[Source], translated: str = "",
+                 automatic: list[str] | None = None) -> list[Source]:
     names = [tokens(name) for name in (request.name, request.alias, translated) if name]
+    automatic = automatic_context(request, sources, translated) if automatic is None else automatic
     # Translated names are available on retrieved hits through their matching text.
     hints = [(hint, tokens(hint)) for hint in (request.affiliation, request.field) if hint]
     terms = {word for phrase in names for word in phrase}
@@ -265,7 +357,17 @@ def rank_sources(request: SearchRequest, sources: list[Source], translated: str 
         bm25 = sum(weight * ((BM25_K1 + 1) * freq[term]) / (freq[term] + norm)
                    for term, weight in idf.items() if freq[term])
         penalty = 0 if source.name_match >= 0.8 else 3 if source.name_match else 8
-        return bm25 + 3 * len(source.matched_hints) + source.name_match - penalty
+        words = set(tokens(source.title + " " + source.snippet))
+        context_hits = len(words.intersection(automatic))
+        inferred = min(2.25, 0.45 * context_hits) if automatic else 0
+        if automatic and not context_hits:
+            inferred -= 0.75
+        hebrew = max(hebrew_share(source.title), hebrew_share(source.snippet))
+        language_bonus = 0.6 if re.search(r"[א-ת]", request.name) and hebrew >= 0.6 else 0
+        # Date is a modest tie-breaker for relevant results, never proof of identity.
+        has_context = not (automatic or hints) or context_hits > 0 or bool(source.matched_hints)
+        recent = freshness_bonus(source.published_at) if source.name_match >= 0.8 and has_context else 0
+        return bm25 + 3 * len(source.matched_hints) + source.name_match - penalty + inferred + language_bonus + recent
 
     ranked = [source.model_copy(update={"score": score(item)}) for item in candidates for source in [item[0]]]
     ranked.sort(key=lambda s: -s.score)
@@ -275,7 +377,7 @@ def rank_sources(request: SearchRequest, sources: list[Source], translated: str 
 
 def compose_answer(request: SearchRequest, sources: list[Source], passages: list[tuple[int, str]]) -> list[Claim] | None:
     by_source = {source.id: source for source in sources}
-    evidence = [{"id": i, "title": by_source[source_id].title, "excerpt": text}
+    evidence = [{"id": i, "document_id": source_id, "title": by_source[source_id].title, "excerpt": text}
                 for i, (source_id, text) in enumerate(passages, 1)]
     passage_sources = {i: source_id for i, (source_id, _) in enumerate(passages, 1)}
     context = " ".join((request.alias, request.affiliation, request.field)).strip()
@@ -286,6 +388,7 @@ def compose_answer(request: SearchRequest, sources: list[Source], passages: list
         Claim(
             text=clean_text(finding.sentence, 260),
             source_ids=list(dict.fromkeys(passage_sources[citation.source_id] for citation in finding.citations)),
+            conflict=getattr(finding, "conflict", False),
         )
         for finding in findings
     ]
@@ -310,12 +413,16 @@ def run_search(request: SearchRequest, response: Response) -> dict:
     translated = ""
     if re.search(r"[א-ת]", request.name) and not re.search(r"[a-zA-Z]", request.alias):
         translated = english_name(request.name, MODEL_URL, MODEL_NAME)
-    sources = rank_sources(request, search_web(request, translated), translated)
+    candidates = search_web(request, translated)
+    automatic = automatic_context(request, candidates, translated)
+    log.info("automatic_context_terms=%s", len(automatic))
+    sources = rank_sources(request, candidates, translated, automatic)
     if not sources:
         return {"status": "empty", "sources": [], "claims": []}
     hint_count = sum(bool(hint) for hint in (request.affiliation, request.field))
     pages = fetch_passages(sources)
-    passages = rank_passages(pages, " ".join((request.name, request.alias, translated, request.affiliation, request.field)))
+    passages = rank_passages(pages, " ".join((request.name, request.alias, translated, request.affiliation,
+                                             request.field, *automatic)))
     best = {}
     for source_id, text in passages:
         best.setdefault(source_id, text)

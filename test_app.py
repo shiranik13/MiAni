@@ -94,6 +94,7 @@ class SearchTests(unittest.TestCase):
                  "body": "Dana Cohen teaches."} for n in range(3)]
         hits.append({"href": "https://another.org/person", "title": "Dana Cohen", "body": "Dana Cohen teaches."})
         search = Mock()
+        search.news.return_value = []
         search.text.side_effect = [DDGSException("temporary"), hits, [], [], []]
         with (patch("app.DDGS") as ddgs, patch("app.search_queries", return_value=["Dana Cohen"]),
               patch("app.time.sleep")):
@@ -102,6 +103,54 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(len(results), 3)
         self.assertEqual(sum(s.domain == "example.org" for s in results), 2)
         self.assertEqual(search.text.call_args_list[0].kwargs["max_results"], 15)
+        self.assertEqual(search.news.call_count, 2)
+
+    def test_automatic_context_prefers_matching_wikipedia_and_respects_user_context(self):
+        from app import automatic_context
+        wiki = Source(id=0, title="Dana Cohen", url="https://en.wikipedia.org/wiki/Dana",
+                      domain="wikipedia.org", snippet="Dana Cohen is a physicist and university researcher.")
+        other = sample("Dana Cohen", "other", "Dana Cohen is a professional athlete.")
+        terms = automatic_context(SearchRequest(name="Dana Cohen"), [other, wiki])
+        self.assertIn("physicist", terms)
+        self.assertNotIn("athlete", terms)
+        self.assertEqual(automatic_context(SearchRequest(name="Dana Cohen", field="Physics"), [wiki]), [])
+
+    def test_news_date_and_title_are_preserved_on_duplicate(self):
+        from app import clean_title, freshness_bonus, publication_date, search_web
+        from datetime import datetime, timezone
+        today = datetime.now(timezone.utc).isoformat()
+        self.assertEqual(clean_title("Dana Cohen - WikipediaDana Cohen - LinkedIn"), "Dana Cohen - Wikipedia")
+        self.assertIsNone(publication_date("not a date"))
+        self.assertGreater(freshness_bonus(today), 0)
+        self.assertEqual(freshness_bonus("2999-01-01"), 0)
+        web = {"href": "https://example.org/article", "title": "Original title", "body": "Dana Cohen teaches."}
+        news = {"url": "https://example.org/article?utm_source=x", "title": "News title",
+                "body": "Dana Cohen teaches.", "date": today}
+        search = Mock()
+        search.text.return_value = [web]
+        search.news.return_value = [news]
+        with (patch("app.DDGS") as ddgs, patch("app.search_queries", return_value=["Dana Cohen"])):
+            ddgs.return_value.__enter__.return_value = search
+            result = search_web(SearchRequest(name="Dana Cohen"))
+        self.assertEqual(result[0].title, "Original title")
+        self.assertEqual(result[0].kind, "news")
+        self.assertIsNotNone(result[0].published_at)
+
+    def test_conflict_requires_two_distinct_documents(self):
+        response = Mock()
+        response.json.return_value = {"choices": [{"message": {"content": json.dumps({"findings": [{
+            "sentence": "Sources disagree on the year of birth.",
+            "conflict": True,
+            "citations": [{"source_id": 1, "evidence": "born in 1980"},
+                          {"source_id": 2, "evidence": "born in 1981"}],
+        }]})}}]}
+        sources = [{"id": 1, "document_id": 7, "title": "Biography", "excerpt": "Dana was born in 1980."},
+                   {"id": 2, "document_id": 7, "title": "Biography", "excerpt": "Dana was born in 1981."}]
+        with patch("response_writer.httpx.post", return_value=response):
+            self.assertEqual(write_answer("Dana Cohen", sources, "http://localhost/model", "test"), [])
+            sources[1]["document_id"] = 8
+            findings = write_answer("Dana Cohen", sources, "http://localhost/model", "test")
+        self.assertTrue(findings[0].conflict)
 
     def test_passage_citations_map_back_to_source_ids(self):
         from app import compose_answer

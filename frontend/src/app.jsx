@@ -139,6 +139,9 @@ function Source({ source, language }) {
       <SourceLink source={source} />
       <p className="source-meta">
         <bdi>{source.domain}</bdi>
+        {source.published_at && <> · <time dateTime={source.published_at}>
+          {new Date(source.published_at).toLocaleDateString(language === 'he' ? 'he-IL' : 'en-US', { timeZone: 'UTC' })}
+        </time></>}
       </p>
       <p dir="auto">{snippet || answerCopy[language].original}</p>
     </li>
@@ -153,8 +156,9 @@ function Report({ report, notice }) {
   return (
     <div className="report" lang={language} dir={copy.direction}>
       <div className="summary-block">
-        {report.claims.map(({ text, source_ids }, index) => (
+        {report.claims.map(({ text, source_ids, conflict }, index) => (
           <p className={index === 0 ? 'answer-lead' : undefined} key={`${index}-${text}`}>
+            {conflict && <strong>{language === 'he' ? 'מחלוקת בין מקורות · ' : 'Sources disagree · '}</strong>}
             {text}{' '}{source_ids.map((id) => <a key={id} href={`#source-${id}`}>[{id}] </a>)}
           </p>
         ))}
