@@ -2,12 +2,48 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
-from app import SearchRequest, _search_web, source_from_hit
+from app import SearchRequest, Source, _search_web, source_from_hit, rank_sources, app, hebrew_profile
 from freshness import near_duplicate, publication_date, recency_bonus
 from name_correction import damerau, suggest_name
+from page_text import page_publication_date, news_passage_bonus, rank_passages
+from fastapi.testclient import TestClient
 
 
 class SpellingFreshnessTests(unittest.TestCase):
+    def test_hebrew_profile_rejects_disambiguation(self):
+        response = Mock()
+        response.json.return_value = {"query": {"pages": {"1": {
+            "title": "דנה כהן", "pageprops": {"disambiguation": ""},
+            "extract": "דנה כהן היא חוקרת.", "fullurl": "https://he.wikipedia.org/wiki/example"}}}}
+        with patch("app.httpx.get", return_value=response):
+            self.assertIsNone(hebrew_profile("דנה כהן"))
+
+    def test_suggestion_requires_confirmation(self):
+        with TestClient(app) as client, patch("app.build_report", return_value={"status": "empty"}) as build:
+            response = client.post("/api/search", json={"name": "בין ימין נתניהו"}).json()
+            self.assertEqual(response["status"], "name_suggestion")
+            self.assertEqual(response["suggested_name"], "בנימין נתניהו")
+            build.assert_not_called()
+            with patch.dict("os.environ", {"MIANI_CACHE_ENABLED": "0"}):
+                client.post("/api/search", json={"name": "בין ימין נתניהו", "spelling_confirmed": True})
+            build.assert_called_once()
+
+    def test_explicit_publication_metadata_and_passage_order(self):
+        self.assertEqual(page_publication_date('<meta property="article:published_time" content="2020-01-02T12:00:00Z">'),
+                         "2020-01-02T12:00:00+00:00")
+        self.assertIsNone(page_publication_date('<meta property="article:modified_time" content="2020-01-02">'))
+        now = datetime.now(timezone.utc)
+        recent = (now - timedelta(days=1)).isoformat()
+        self.assertGreater(news_passage_bonus(recent, now), news_passage_bonus("2020-01-01T00:00:00+00:00", now))
+        pages = {1: ["Dana Cohen spoke at a conference."], 2: ["Dana Cohen spoke at a conference yesterday."]}
+        ranked = rank_passages(pages, "Dana Cohen", names=["Dana Cohen"], news_dates={2: recent})
+        self.assertEqual(ranked[0][0], 2)
+
+    def test_relative_news_headline_is_not_a_person_result(self):
+        s = Source(id=0, title="בניו של ליברמן נחקרו", url="https://example.org/a",
+                   domain="example.org", snippet="בניו של אביגדור ליברמן", is_news=True)
+        self.assertEqual(rank_sources(SearchRequest(name="אביגדור ליברמן"), [s]), [])
+
     def test_hebrew_name_correction(self):
         self.assertEqual(suggest_name("בין ימין נתניהו"), "בנימין נתניהו")
         self.assertEqual(suggest_name("בנימן נתניהו"), "בנימין נתניהו")

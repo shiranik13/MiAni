@@ -219,7 +219,8 @@ def paragraph_flow(findings, name):
 def write_answer(name: str, sources: list[dict], model_url: str, model_name: str, context: str = "") -> list[DraftFinding] | None:
     language = "Hebrew" if HEBREW.search(name) else "English"
     instructions = (
-        f"Write ONE coherent, concise biographical paragraph in {language}, represented as 1–5 findings in reading order. "
+        f"Write ONE coherent, concise biographical paragraph in {language}, represented as 3–5 findings in reading order "
+        "when distinct supported facts are available. Use fewer only when the evidence is insufficient. "
         "First determine whether the MAIN SUBJECT is an individual human. A business, brand, place, product, "
         "band or institution is not an individual human. A person need not have a dedicated biography: "
         "a news story or project page can supply facts explicitly attributed to the queried person. "
@@ -244,6 +245,10 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
         "Use only the supplied text, never outside knowledge. Check that passages refer to the same "
         "person using the name and context. Prefer evidence from different sources when supported. "
         "Prefer recently dated evidence for recent events, but distinguish publication date from event date. "
+        "When available, include a concise identity and role followed by one or two distinct recent "
+        "developments explicitly about this person, then relevant background. Use the dated news "
+        "passages for recent developments. Avoid filling the answer with old biography when recent "
+        "relevant evidence is available. Do not describe an opinion, prediction or allegation as a fact. "
         "Do not infer that an appointment is current from an old report. If sources explicitly disagree "
         "about a fact such as a birth date, state the disagreement with citations to both, or omit the fact "
         "if it cannot be supported. Never silently choose one conflicting value. "

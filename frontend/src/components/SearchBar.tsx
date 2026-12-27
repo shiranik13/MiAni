@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { BookOpen, Loader2, Search, SlidersHorizontal, X } from 'lucide-react';
 import { optionalFields } from '../data/mianiContent';
@@ -10,6 +10,7 @@ interface SearchBarProps {
   onSearch: (payload: SearchRequestPayload) => void;
   onShowSample?: () => void;
   showSampleHint: boolean;
+  confirmedName?: string;
 }
 
 const EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
@@ -20,8 +21,12 @@ export function SearchBar({
   onSearch,
   onShowSample,
   showSampleHint,
+  confirmedName,
 }: SearchBarProps) {
   const [name, setName] = useState('');
+  useEffect(() => {
+    if (confirmedName) setName(confirmedName);
+  }, [confirmedName]);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [extraValues, setExtraValues] = useState<Record<string, string>>({
     alias: '',

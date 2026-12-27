@@ -3,13 +3,45 @@ import asyncio
 import logging
 import re
 from collections import Counter
+from datetime import datetime, timezone
+from html.parser import HTMLParser
 
 import httpx
 import trafilatura
 from retrieval import tokens as words, name_quality, contains_phrase, bm25_scores, STRONG_NAME
 from person_profiles import person_signal
+from freshness import publication_date
 
 log = logging.getLogger("miani.retrieval")
+
+
+def page_publication_date(body):
+    """Read explicit publication metadata, never a modification timestamp."""
+    class MetaDates(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.dates = []
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            key = (attrs.get("property") or attrs.get("name") or attrs.get("itemprop") or "").lower()
+            if tag == "meta" and key in {"article:published_time", "datepublished", "pubdate", "publishdate"}:
+                self.dates.append(attrs.get("content", ""))
+    parser = MetaDates()
+    text = bytes(body).decode("utf-8", errors="replace") if isinstance(body, (bytes, bytearray)) else body
+    parser.feed(text)
+    dates = parser.dates + re.findall(r'"datePublished"\s*:\s*"([^"]+)"', text)
+    return next((date for value in dates if (date := publication_date(value))), None)
+
+
+def news_passage_bonus(date, now=None):
+    if not date:
+        return 0.4
+    try:
+        days = ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(date)).days
+    except (ValueError, TypeError):
+        return 0.4
+    return 2.5 if 0 <= days <= 30 else 1.5 if 0 <= days <= 90 else 0.4 if 0 <= days <= 365 else 0
 
 
 def passages(text):
@@ -62,6 +94,9 @@ def fetch_passages(sources):
                         text = await asyncio.to_thread(
                             trafilatura.extract, bytes(body), favor_precision=True, include_comments=False
                         )
+                        published = page_publication_date(body)
+                        if published:
+                            source.published_at = published
                         return source.id, passages(text or source.snippet)
                 except Exception as exc:
                     log.warning("Page extraction failed for source %s: %s", source.id, type(exc).__name__)
@@ -70,7 +105,7 @@ def fetch_passages(sources):
     return asyncio.run(fetch_all())
 
 
-def rank_passages(pages, query, limit=8, *, names=None, hints=(), profile_ids=()):
+def rank_passages(pages, query, limit=8, *, names=None, hints=(), profile_ids=(), news_dates=None):
     items = [(sid, text) for sid, chunks in pages.items() for text in chunks]
     scores = bm25_scores([text for _, text in items], query)
     name_tokens = [words(name) for name in names or ()]
@@ -106,6 +141,10 @@ def rank_passages(pages, query, limit=8, *, names=None, hints=(), profile_ids=()
         seen.add(key)
         score += sum(contains_phrase(tokens, hint) for hint in hint_tokens)
         score += max(0, person_signal('', text, names or ()))
+        if news_dates is not None and sid in news_dates:
+            score += news_passage_bonus(news_dates[sid])
+        if re.search(r"[א-ת]", query) and re.search(r"[א-ת]", text):
+            score += 0.75
         ranked.append((sid, text, score))
     ranked.sort(key=lambda item: (-item[2], item[0], item[1]))
     chosen, counts = [], Counter()

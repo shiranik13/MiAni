@@ -7,6 +7,7 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit, unquote
+import httpx
 
 from ddgs import DDGS
 from ddgs.exceptions import DDGSException
@@ -16,7 +17,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from response_writer import english_name, write_answer, PersonNotEstablished
-from page_text import fetch_passages, rank_passages
+from page_text import fetch_passages, rank_passages, news_passage_bonus
 from retrieval import tokens, contains_phrase, name_quality, bm25_scores, STRONG_NAME
 from person_profiles import person_signal, authority_bonus, generic_people_index
 from snapshots import SnapshotCache, cache_key
@@ -53,6 +54,7 @@ class SearchRequest(BaseModel):
     alias: str = Field(default="", max_length=80)
     affiliation: str = Field(default="", max_length=80)
     field: str = Field(default="", max_length=80)
+    spelling_confirmed: bool = False
 
     @field_validator("name", "alias", "affiliation", "field")
     @classmethod
@@ -82,6 +84,7 @@ class Source(BaseModel):
     summary_eligible: bool = False
     person_signal: int = 0
     published_at: str | None = None
+    is_news: bool = False
 
 
 class Evidence(BaseModel):
@@ -117,6 +120,34 @@ def diversify(sources: list[Source], limit: int = 5, per_site: int = 2) -> list[
     return chosen
 
 
+def biography_source(source: Source, names) -> bool:
+    host = (urlsplit(source.url).hostname or "").lower()
+    return (host.endswith(".wikipedia.org") and "/wiki/" in urlsplit(source.url).path
+            and any(name_quality(tokens(source.title), name) >= STRONG_NAME for name in names)
+            and source.person_signal > 0)
+
+
+def include_biography(chosen, candidates, names, limit):
+    """Keep a verified profile alongside recent reporting when available."""
+    if not chosen or any(biography_source(s, names) for s in chosen):
+        return chosen
+    profile = next((s for s in candidates if biography_source(s, names)), None)
+    if not profile:
+        return chosen
+    return (chosen[:limit - 1] if len(chosen) >= limit else chosen) + [profile]
+
+
+def relative_headline(source, name):
+    surname = re.escape(name.split()[-1])
+    return bool(re.search(r"(?:בניו|בנותיו|בנו|בתו|אשתו|רעייתו|אחיו|אחותו|משפחתו|ילדיו)\s+של\s+(?:[א-ת]+\s+)?" + surname + r"\b",
+                          source.title))
+
+
+def opinion_source(source):
+    return bool(re.search(r"(?:/opinion(?:s)?(?:/|$)|/דעות(?:/|$)|/דעה(?:/|$)|"
+                          r"\bopinion\b|טור דעה|מאמר דעה|פרשנות)", source.url + " " + source.title, re.I))
+
+
 def clean_text(value: str, limit: int) -> str:
     value = html.unescape(re.sub(r"</?(?:b|strong|em|span|mark)\b[^>]*>", "", value, flags=re.I))
     value = PHONE.sub("[…]", EMAIL.sub("[…]", value))
@@ -124,7 +155,7 @@ def clean_text(value: str, limit: int) -> str:
     return " ".join(value.split())[:limit]
 
 
-def source_from_hit(hit: dict) -> Source | None:
+def source_from_hit(hit: dict, *, news=False) -> Source | None:
     try:
         parsed = urlsplit(hit.get("href") or hit.get("url") or "")
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username:
@@ -146,7 +177,35 @@ def source_from_hit(hit: dict) -> Source | None:
         domain=domain,
         snippet=clean_text(hit.get("body", "") or "", 430),
         published_at=publication_date(hit.get("date")),
+        is_news=news,
     )
+
+
+def hebrew_profile(name: str) -> Source | None:
+    """Look up an exact Hebrew article title as a biographical starting point."""
+    if not re.search(r"[א-ת]", name):
+        return None
+    try:
+        response = httpx.get("https://he.wikipedia.org/w/api.php", params={
+            "action": "query", "titles": name, "redirects": 1,
+            "prop": "extracts|info|pageprops", "exintro": 1, "explaintext": 1,
+            "inprop": "url", "format": "json",
+        }, headers={"User-Agent": "MiAniCourseProject/1.0"}, timeout=4)
+        response.raise_for_status()
+        for page in response.json().get("query", {}).get("pages", {}).values():
+            if "missing" in page or "disambiguation" in page.get("pageprops", {}):
+                continue
+            title, text = page.get("title", ""), page.get("extract", "")
+            if not text or name_quality(tokens(title), tokens(name)) < STRONG_NAME:
+                continue
+            if person_signal(title, text[:1400], [name]) <= 0:
+                continue
+            source = source_from_hit({"href": page.get("fullurl", ""), "title": title, "body": text})
+            if source:
+                return source.model_copy(update={"snippet": clean_text(text, 1400)})
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        log.warning("Hebrew profile lookup failed: %s", type(exc).__name__)
+    return None
 
 
 def search_queries(request: SearchRequest, translated: str = "") -> list[str]:
@@ -215,17 +274,28 @@ def _search_web(request: SearchRequest, translated: str = "") -> list[Source]:
             successes += 1
             raw_count += len(hits)
             for hit in hits:
-                source = source_from_hit(hit)
+                source = source_from_hit(hit, news=news)
                 if source and source.snippet:
                     key = canonical_url(source.url)
                     if key not in found:
                         found[key] = source.model_copy(update={"url": key})
-                    elif source.published_at and not found[key].published_at:
-                        found[key] = found[key].model_copy(update={"published_at": source.published_at})
+                    else:
+                        old = found[key]
+                        found[key] = old.model_copy(update={
+                            "published_at": old.published_at or source.published_at,
+                            "is_news": old.is_news or source.is_news})
             dedup_count = len(found)
 
     with DDGS(timeout=5) as search:
         queries = search_queries(request, translated)
+        hebrew = bool(re.search(r"[א-ת]", request.name))
+        # News must be queried with the name itself. Adding "חדשות" to
+        # the news endpoint can bury actual articles under topic pages.
+        collect(search, [request.name], news=True)
+        if hebrew:
+            surname = request.name.split()[-1]
+            if len(surname) >= 4:
+                collect(search, [surname], news=True)
         collect(search, queries[:2])
         names = [tokens(n) for n in (request.name, request.alias, translated) if n]
         def matching_domains():
@@ -235,10 +305,9 @@ def _search_web(request: SearchRequest, translated: str = "") -> list[Source]:
         # budget on variants at a provider that may be returning empty pages.
         if len(matching_domains()) < 3 and SEARCH_BACKEND != 'brave,mojeek,startpage':
             collect(search, queries[:2], backend='brave,mojeek,startpage')
-        news_query = f"{request.name} חדשות" if re.search(r"[א-ת]", request.name) else f"{request.name} news"
-        collect(search, [news_query], news=True)
         if not any(s.domain.endswith("wikipedia.org") for s in found.values()):
             collect(search, [f'"{request.name}"'], backend="wikipedia")
+        collect(search, [f"{request.name} {'חדשות' if hebrew else 'news'}"])
         collect(search, queries[2:])
         domains = matching_domains()
         if len(domains) < 3:
@@ -252,11 +321,18 @@ def _search_web(request: SearchRequest, translated: str = "") -> list[Source]:
         if not domains and attempts < query_limit and time.monotonic() - started < time_budget:
             collect(search, [f'"{request.name}"'], backend='wikipedia')
     results = list(found.values())
+    if re.search(r"[א-ת]", request.name) and not any(
+        (urlsplit(s.url).hostname or "").lower() == "he.wikipedia.org"
+        and name_quality(tokens(s.title), tokens(request.name)) >= STRONG_NAME for s in results
+    ):
+        profile = hebrew_profile(request.name)
+        if profile and canonical_url(profile.url) not in found:
+            results.append(profile)
     log.info("retrieval after_ddgs=%s after_url_dedup=%s elapsed=%.2f attempts=%s",
              raw_count, dedup_count, time.monotonic() - started, attempts)
     if not found and not raw_count:
         log.warning("DDGS returned no results across all queries")
-    if not successes:
+    if not successes and not results:
         raise HTTPException(502, "מנוע החיפוש אינו זמין כרגע. אפשר לנסות שוב בעוד רגע.")
     return results
 
@@ -286,6 +362,8 @@ def rank_sources(request: SearchRequest, sources: list[Source], translated: str 
                 break
     ranked = []
     for source, bm25 in zip(sources, scores):
+        if source.is_news and relative_headline(source, request.name):
+            continue
         if generic_people_index(source.title, source.snippet, source.url):
             continue
         human = person_signal(source.title, source.snippet, [request.name, request.alias, translated])
@@ -294,20 +372,30 @@ def rank_sources(request: SearchRequest, sources: list[Source], translated: str 
         title, snippet = tokens(source.title), tokens(source.snippet)
         quality = max((name_quality(words, name) for words in (title, snippet) for name in names), default=0)
         if not quality:
-            continue
+            # A news headline often uses just the surname. Keep it for
+            # page inspection only; it cannot establish identity itself.
+            surname = tokens(request.name)[-1]
+            if source.is_news and len(surname) >= 4 and surname in title + snippet:
+                quality = 0.45
+            else:
+                continue
         matched = [hint for hint, phrase in hints if contains_phrase(title, phrase) or contains_phrase(snippet, phrase)]
         eligible = quality >= STRONG_NAME and len(matched) == len(hints)
         title_quality = max((name_quality(title, name) for name in names), default=0)
-        hebrew_bonus = 0.25 if re.search(r"[א-ת]", request.name) and re.search(r"[א-ת]", source.title) else 0
+        hebrew_bonus = 2.0 if re.search(r"[א-ת]", request.name) and re.search(r"[א-ת]", source.title) else 0
         score = (bm25 + 3 * len(matched) + 2 * quality + title_quality + max(human, 0)
                  + authority_bonus(source.url) + hebrew_bonus
-                 + (recency_bonus(source.published_at) if quality >= STRONG_NAME else 0)
+                 + (recency_bonus(source.published_at) * (3 if source.is_news else 1)
+                    if quality >= STRONG_NAME or source.is_news else 0)
+                 + (0.75 if source.is_news else 0)
+                 - (2.0 if source.is_news and opinion_source(source) else 0)
                  + (0.8 * len(anchors.intersection(title + snippet)) / len(anchors) if anchors else 0))
         ranked.append(source.model_copy(update={"score": score, "name_match": quality,
                                                "matched_hints": matched, "summary_eligible": eligible, "person_signal": human}))
     ranked.sort(key=lambda s: (not s.summary_eligible, -s.score, canonical_url(s.url)))
     log.info("after_name_filter=%s eligible=%s", len(ranked), sum(s.summary_eligible for s in ranked))
-    return [s.model_copy(update={"id": i}) for i, s in enumerate(diversify(ranked, limit, 3 if limit > 5 else 2), 1)]
+    chosen = include_biography(diversify(ranked, limit, 3 if limit > 5 else 2), ranked, names, limit)
+    return [s.model_copy(update={"id": i}) for i, s in enumerate(chosen, 1)]
 
 
 def compose_answer(request: SearchRequest, sources: list[Source], passages: list[tuple[int, str]]) -> list[Claim] | None:
@@ -348,8 +436,11 @@ def health() -> dict:
 @app.post("/api/search")
 def run_search(request: SearchRequest, response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
+    suggestion = None if request.spelling_confirmed else suggest_name(request.name)
+    if suggestion:
+        return {"status": "name_suggestion", "suggested_name": suggestion}
     key = cache_key([request.model_dump(), MODEL_URL, MODEL_NAME, SEARCH_BACKEND,
-                     bool(os.getenv("GROQ_API_KEY")), "spelling-freshness-v1"])
+                     bool(os.getenv("GROQ_API_KEY")), "hebrew-news-v2"])
     if os.getenv("MIANI_CACHE_ENABLED", "1") == "0":
         return build_report(request)
     result, state = REPORT_SNAPSHOTS.load(
@@ -362,12 +453,8 @@ def run_search(request: SearchRequest, response: Response) -> dict:
 
 
 def build_report(request: SearchRequest) -> dict:
-    original = request
-    suggestion = suggest_name(request.name)
-    if suggestion:
-        # Search both spellings. A suggestion is not proof of identity.
-        request = request.model_copy(update={"name": suggestion, "alias": request.name})
-    translated = original.alias if suggestion else ""
+    suggestion = None
+    translated = ""
     if not translated and re.search(r"[א-ת]", request.name) and not re.search(r"[a-zA-Z]", request.alias):
         if os.getenv("MIANI_CACHE_ENABLED", "1") == "0":
             translated = english_name(request.name, MODEL_URL, MODEL_NAME)
@@ -384,13 +471,6 @@ def build_report(request: SearchRequest) -> dict:
             acceptable=lambda pair: bool(pair[1]), stale_on_error=False)
     if not sources:
         return {"status": "empty", "sources": [], "claims": []}
-    if suggestion and not any(name_quality(tokens(s.title + " " + s.snippet), tokens(suggestion)) >= STRONG_NAME
-                              for s in sources):
-        suggestion = None
-        request = original
-        sources, selected = retrieve_evidence(request, original.alias)
-        if not sources:
-            return {"status": "empty", "sources": [], "claims": []}
     hint_count = sum(bool(hint) for hint in (request.affiliation, request.field))
     try:
         claims = compose_answer(request, sources, selected) if selected else []
@@ -433,32 +513,45 @@ def retrieve_evidence(request: SearchRequest, translated: str = ""):
         if human < 0:
             continue
         matching = [chunk for chunk in chunks if any(name_quality(tokens(chunk), tokens(n)) >= STRONG_NAME for n in names)]
+        if source.is_news and source.name_match < STRONG_NAME and not matching:
+            continue
         hints_matched = [h for h in (request.affiliation, request.field) if h and any(
             contains_phrase(tokens(chunk), tokens(h)) for chunk in matching)]
         documents.append((source, matching, human, hints_matched))
     body_scores = bm25_scores([" ".join(chunks) for _, chunks, _, _ in documents],
                              " ".join((*names, request.affiliation, request.field)))
     rescored = [source.model_copy(update={
-        "score": source.score + score + max(human, 0) + 2 * len(matched),
+        "score": (source.score + score + max(human, 0) + 2 * len(matched)
+                  + (news_passage_bonus(source.published_at) if source.is_news else 0)
+                  - (2.0 if source.is_news and opinion_source(source) else 0)
+                  + (0.75 if re.search(r"[א-ת]", request.name) and
+                     re.search(r"[א-ת]", " ".join(chunks)) else 0)),
         "person_signal": human,
     }) for (source, _, human, matched), score in zip(documents, body_scores)]
     rescored.sort(key=lambda source: (-source.score, source.url))
+    recent_news = sum(s.is_news and bool(s.published_at) and news_passage_bonus(s.published_at) >= 1.5
+                      for s in rescored)
+    if recent_news >= 2:
+        # Old articles surfaced by the news endpoint are background at best.
+        rescored = [s for s in rescored if not (s.is_news and s.published_at
+                    and news_passage_bonus(s.published_at) == 0)]
     unique = []
     for source in rescored:
         content = " ".join(pages.get(source.id, [])) or source.snippet
         if any(near_duplicate(content, " ".join(pages.get(old.id, [])) or old.snippet) for old in unique):
             continue
         unique.append(source)
-    sources = diversify(unique, 5)
+    sources = include_biography(diversify(unique, 5), unique, [tokens(n) for n in names], 5)
     if not sources:
         return [], []
     pages = {source.id: pages.get(source.id, []) for source in sources}
     # Recheck identity/context in the actual passage, not a distant page title.
     names = [n for n in (request.name, request.alias, translated) if n]
     hints = [h for h in (request.affiliation, request.field) if h]
-    profiles = {source.id for source in sources if source.person_signal > 0 and any(
+    profiles = {source.id for source in sources if not source.is_news and source.person_signal > 0 and any(
         name_quality(tokens(source.title), tokens(name)) >= STRONG_NAME for name in names)}
-    selected = rank_passages(pages, " ".join((*names, *hints)), names=names, hints=hints, profile_ids=profiles)
+    selected = rank_passages(pages, " ".join((*names, *hints)), names=names, hints=hints, profile_ids=profiles,
+                             news_dates={s.id: s.published_at for s in sources if s.is_news})
     eligible_ids = {sid for sid, _ in selected}
     sources = [s.model_copy(update={"summary_eligible": s.id in eligible_ids}) for s in sources]
     best = {}
