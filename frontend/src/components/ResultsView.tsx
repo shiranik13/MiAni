@@ -267,6 +267,11 @@ export function ResultsView({
           {/* A single readable paragraph; per-sentence evidence remains available. */}
           {report.claims.length > 0 && (
             <div className="mb-6">
+              {report.summary_mode === 'extractive' && (
+                <p className="mb-2 text-sm text-[var(--color-ink-muted)]">
+                  {language === 'he' ? 'קטעים ישירים מהמקור הביוגרפי' : 'Direct excerpts from the biographical source'}
+                </p>
+              )}
               <p className="max-w-[68ch] text-[1.16rem] font-medium leading-[1.9] text-[var(--color-ink)] md:text-[1.24rem]">
                 {report.claims.map((claim) => claim.text).join(' ')}
               </p>

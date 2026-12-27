@@ -129,15 +129,14 @@ def biography_source(source: Source, names) -> bool:
 
 
 def source_person_signal(source, text, names):
-    signal = person_signal(source.title, text, names)
     host = (urlsplit(source.url).hostname or "").lower()
-    if signal == 0 and host.endswith(".wikipedia.org") and any(
+    if host.endswith(".wikipedia.org") and any(
         name_quality(tokens(source.title), tokens(n)) >= STRONG_NAME for n in names if n
     ):
         # Wikipedia often inserts a nickname between first and last names
-        # in its lead. Anchor the article title when checking that lead.
+        # in its lead. Later sections may mention other people and entities.
         return person_signal(source.title, source.title + " " + text[:500], names)
-    return signal
+    return person_signal(source.title, text, names)
 
 
 def include_biography(chosen, candidates, names, limit):
@@ -401,7 +400,7 @@ def rank_sources(request: SearchRequest, sources: list[Source], translated: str 
                  + (recency_bonus(source.published_at) * (3 if source.is_news else 1)
                     if quality >= STRONG_NAME or source.is_news else 0)
                  + (0.75 if source.is_news else 0)
-                 - (2.0 if source.is_news and opinion_source(source) else 0)
+                 - (6.0 if source.is_news and opinion_source(source) else 0)
                  + (0.8 * len(anchors.intersection(title + snippet)) / len(anchors) if anchors else 0))
         ranked.append(source.model_copy(update={"score": score, "name_match": quality,
                                                "matched_hints": matched, "summary_eligible": eligible, "person_signal": human}))
@@ -436,6 +435,30 @@ def compose_answer(request: SearchRequest, sources: list[Source], passages: list
         )
         for finding in findings
     ]
+
+
+def profile_excerpts(request, sources, selected):
+    """Return clearly labeled verbatim profile excerpts if generation is unavailable."""
+    names = [tokens(n) for n in (request.name, request.alias) if n]
+    for source in sources:
+        if not biography_source(source, names):
+            continue
+        text = next((text for sid, text in selected if sid == source.id), "")
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", text)
+        result = []
+        for sentence in sentences:
+            sentence = sentence.strip()
+            if not 25 <= len(sentence) <= 300 or not sentence.endswith((".", "!", "?")):
+                continue
+            if not re.search(r"[א-ת]", sentence) and re.search(r"[א-ת]", request.name):
+                continue
+            result.append(Claim(text="״" + sentence + "״", source_ids=[source.id],
+                evidence=[Evidence(source_id=source.id, passage_id=1, quote=sentence)]))
+            if len(result) == 3:
+                break
+        if result:
+            return result
+    return []
 
 
 @app.get("/", include_in_schema=False)
@@ -524,6 +547,12 @@ def build_report(request: SearchRequest) -> dict:
                     claims = claims[:5]
     except PersonNotEstablished:
         return {"status": "unconfirmed_person", "sources": [], "claims": [], "summary": ""}
+    summary_mode = "generated"
+    if not claims:
+        excerpts = profile_excerpts(request, sources, selected)
+        if excerpts:
+            claims = excerpts
+            summary_mode = "extractive"
     weak = any(not source.summary_eligible for source in sources)
     return {
         "status": "model_unavailable" if claims is None else "summarized" if claims else "weak_match" if weak else "no_summary",
@@ -536,6 +565,7 @@ def build_report(request: SearchRequest) -> dict:
         "source_count": len(sources),
         "domain_count": len({source.domain for source in sources}),
         "suggested_name": suggestion,
+        "summary_mode": summary_mode,
     }
 
 
@@ -567,7 +597,7 @@ def retrieve_evidence(request: SearchRequest, translated: str = ""):
     rescored = [source.model_copy(update={
         "score": (source.score + score + max(human, 0) + 2 * len(matched)
                   + (news_passage_bonus(source.published_at) if source.is_news else 0)
-                  - (2.0 if source.is_news and opinion_source(source) else 0)
+                  - (6.0 if source.is_news and opinion_source(source) else 0)
                   + (0.75 if re.search(r"[א-ת]", request.name) and
                      re.search(r"[א-ת]", " ".join(chunks)) else 0)),
         "person_signal": human,

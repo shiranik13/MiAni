@@ -44,6 +44,7 @@ export interface ClaimItem {
 }
 
 export interface SearchReport {
+  summary_mode?: 'generated' | 'extractive';
   suggested_name?: string | null;
   summary?: string;
   status: ReportStatus;
