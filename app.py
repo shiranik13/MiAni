@@ -127,6 +127,18 @@ def biography_source(source: Source, names) -> bool:
             and source.person_signal > 0)
 
 
+def source_person_signal(source, text, names):
+    signal = person_signal(source.title, text, names)
+    host = (urlsplit(source.url).hostname or "").lower()
+    if signal == 0 and host.endswith(".wikipedia.org") and any(
+        name_quality(tokens(source.title), tokens(n)) >= STRONG_NAME for n in names if n
+    ):
+        # Wikipedia often inserts a nickname between first and last names
+        # in its lead. Anchor the article title when checking that lead.
+        return person_signal(source.title, source.title + " " + text[:500], names)
+    return signal
+
+
 def include_biography(chosen, candidates, names, limit):
     """Keep a verified profile alongside recent reporting when available."""
     if not chosen or any(biography_source(s, names) for s in chosen):
@@ -198,9 +210,9 @@ def hebrew_profile(name: str) -> Source | None:
             title, text = page.get("title", ""), page.get("extract", "")
             if not text or name_quality(tokens(title), tokens(name)) < STRONG_NAME:
                 continue
-            if person_signal(title, text[:1400], [name]) <= 0:
-                continue
             source = source_from_hit({"href": page.get("fullurl", ""), "title": title, "body": text})
+            if not source or source_person_signal(source, text[:1400], [name]) <= 0:
+                continue
             if source:
                 return source.model_copy(update={"snippet": clean_text(text, 1400)})
     except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
@@ -321,12 +333,11 @@ def _search_web(request: SearchRequest, translated: str = "") -> list[Source]:
         if not domains and attempts < query_limit and time.monotonic() - started < time_budget:
             collect(search, [f'"{request.name}"'], backend='wikipedia')
     results = list(found.values())
-    if re.search(r"[א-ת]", request.name) and not any(
-        (urlsplit(s.url).hostname or "").lower() == "he.wikipedia.org"
-        and name_quality(tokens(s.title), tokens(request.name)) >= STRONG_NAME for s in results
-    ):
+    if re.search(r"[א-ת]", request.name):
         profile = hebrew_profile(request.name)
-        if profile and canonical_url(profile.url) not in found:
+        if profile:
+            key = canonical_url(profile.url)
+            results = [s for s in results if canonical_url(s.url) != key]
             results.append(profile)
     log.info("retrieval after_ddgs=%s after_url_dedup=%s elapsed=%.2f attempts=%s",
              raw_count, dedup_count, time.monotonic() - started, attempts)
@@ -366,7 +377,7 @@ def rank_sources(request: SearchRequest, sources: list[Source], translated: str 
             continue
         if generic_people_index(source.title, source.snippet, source.url):
             continue
-        human = person_signal(source.title, source.snippet, [request.name, request.alias, translated])
+        human = source_person_signal(source, source.snippet, [request.name, request.alias, translated])
         if human < 0:
             continue
         title, snippet = tokens(source.title), tokens(source.snippet)
@@ -398,7 +409,8 @@ def rank_sources(request: SearchRequest, sources: list[Source], translated: str 
     return [s.model_copy(update={"id": i}) for i, s in enumerate(chosen, 1)]
 
 
-def compose_answer(request: SearchRequest, sources: list[Source], passages: list[tuple[int, str]]) -> list[Claim] | None:
+def compose_answer(request: SearchRequest, sources: list[Source], passages: list[tuple[int, str]],
+                   *, focus="balanced") -> list[Claim] | None:
     by_source = {source.id: source for source in sources}
     evidence = [{"id": i, "title": by_source[source_id].title, "excerpt": text,
                  "name_match": by_source[source_id].name_match,
@@ -406,7 +418,8 @@ def compose_answer(request: SearchRequest, sources: list[Source], passages: list
                 for i, (source_id, text) in enumerate(passages, 1)]
     passage_sources = {i: source_id for i, (source_id, _) in enumerate(passages, 1)}
     context = " ".join((request.alias, request.affiliation, request.field)).strip()
-    findings = write_answer(request.name, evidence, MODEL_URL, MODEL_NAME, context=context)
+    options = {"focus": focus} if focus != "balanced" else {}
+    findings = write_answer(request.name, evidence, MODEL_URL, MODEL_NAME, context=context, **options)
     if findings is None:
         return None
     return [
@@ -440,7 +453,7 @@ def run_search(request: SearchRequest, response: Response) -> dict:
     if suggestion:
         return {"status": "name_suggestion", "suggested_name": suggestion}
     key = cache_key([request.model_dump(), MODEL_URL, MODEL_NAME, SEARCH_BACKEND,
-                     bool(os.getenv("GROQ_API_KEY")), "hebrew-news-v2"])
+                     bool(os.getenv("GROQ_API_KEY")), "recent-evidence-v3"])
     if os.getenv("MIANI_CACHE_ENABLED", "1") == "0":
         return build_report(request)
     result, state = REPORT_SNAPSHOTS.load(
@@ -478,6 +491,22 @@ def build_report(request: SearchRequest) -> dict:
         # verification or retry a non-human classification as a human.
         if claims == [] and selected and any(source.person_signal > 0 and source.summary_eligible for source in sources):
             claims = compose_answer(request, sources, selected)
+        if claims:
+            recent_ids = {s.id for s in sources if s.is_news and s.published_at
+                          and news_passage_bonus(s.published_at) >= 1.5 and not opinion_source(s)}
+            recent_passages = [(sid, text) for sid, text in selected if sid in recent_ids]
+            if recent_passages and not any(recent_ids.intersection(c.source_ids) for c in claims):
+                try:
+                    recent_claims = compose_answer(request, sources, recent_passages, focus="recent")
+                except PersonNotEstablished:
+                    recent_claims = []
+                for claim in recent_claims or []:
+                    words = set(tokens(claim.text)) - set(tokens(request.name))
+                    if any(len(words & (set(tokens(c.text)) - set(tokens(request.name)))) /
+                           max(1, len(words | (set(tokens(c.text)) - set(tokens(request.name))))) >= .7 for c in claims):
+                        continue
+                    claims.insert(min(1, len(claims)), claim)
+                    claims = claims[:5]
     except PersonNotEstablished:
         return {"status": "unconfirmed_person", "sources": [], "claims": [], "summary": ""}
     weak = any(not source.summary_eligible for source in sources)
@@ -509,7 +538,7 @@ def retrieve_evidence(request: SearchRequest, translated: str = ""):
         text = " ".join(chunks)
         if generic_people_index(source.title, text or source.snippet, source.url):
             continue
-        human = person_signal(source.title, text or source.snippet, names)
+        human = source_person_signal(source, text or source.snippet, names)
         if human < 0:
             continue
         matching = [chunk for chunk in chunks if any(name_quality(tokens(chunk), tokens(n)) >= STRONG_NAME for n in names)]
@@ -541,6 +570,10 @@ def retrieve_evidence(request: SearchRequest, translated: str = ""):
         if any(near_duplicate(content, " ".join(pages.get(old.id, [])) or old.snippet) for old in unique):
             continue
         unique.append(source)
+    if re.search(r"[א-ת]", request.name):
+        hebrew_sources = [s for s in unique if re.search(r"[א-ת]", s.title)]
+        if len(hebrew_sources) >= 3:
+            unique = hebrew_sources
     sources = include_biography(diversify(unique, 5), unique, [tokens(n) for n in names], 5)
     if not sources:
         return [], []
