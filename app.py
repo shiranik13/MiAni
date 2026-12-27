@@ -149,6 +149,30 @@ def include_biography(chosen, candidates, names, limit):
     return (chosen[:limit - 1] if len(chosen) >= limit else chosen) + [profile]
 
 
+def include_recent_news(chosen, candidates, names, limit):
+    """Reserve space for relevant recent reporting when the index has it."""
+    result = list(chosen)
+    eligible = [s for s in candidates if s.is_news and s.name_match >= STRONG_NAME
+                and s.published_at and news_passage_bonus(s.published_at) >= 1.5
+                and not opinion_source(s)]
+    eligible.sort(key=lambda s: (s.date_verified, s.score), reverse=True)
+    eligible_ids = {s.id for s in eligible}
+    for source in eligible:
+        if sum(s.id in eligible_ids for s in result) >= 2:
+            break
+        if any(s.id == source.id for s in result) or sum(s.domain == source.domain for s in result) >= 2:
+            continue
+        if len(result) < limit:
+            result.append(source)
+            continue
+        replace = next((i for i in range(len(result) - 1, -1, -1)
+                        if not biography_source(result[i], names)
+                        and (not result[i].is_news or opinion_source(result[i]))), None)
+        if replace is not None:
+            result[replace] = source
+    return result
+
+
 def relative_headline(source, name):
     surname = re.escape(name.split()[-1])
     return bool(re.search(r"(?:בניו|בנותיו|בנו|בתו|אשתו|רעייתו|אחיו|אחותו|משפחתו|ילדיו)\s+של\s+(?:[א-ת]+\s+)?" + surname + r"\b",
@@ -450,6 +474,8 @@ def profile_excerpts(request, sources, selected):
             sentence = sentence.strip()
             if not 25 <= len(sentence) <= 300 or not sentence.endswith((".", "!", "?")):
                 continue
+            if sentence.endswith(("...", "…")):
+                continue
             if not re.search(r"[א-ת]", sentence) and re.search(r"[א-ת]", request.name):
                 continue
             result.append(Claim(text="״" + sentence + "״", source_ids=[source.id],
@@ -553,6 +579,17 @@ def build_report(request: SearchRequest) -> dict:
         if excerpts:
             claims = excerpts
             summary_mode = "extractive"
+    news_sources = [s for s in sources if s.is_news and s.published_at and not opinion_source(s)
+                    and news_passage_bonus(s.published_at) >= 1.5
+                    and (not re.search(r"[א-ת]", request.name) or re.search(r"[א-ת]", s.title))]
+    news_sources.sort(key=lambda s: (s.date_verified, s.published_at), reverse=True)
+    news_ids, news_domains = [], set()
+    for source in news_sources:
+        if source.domain not in news_domains:
+            news_ids.append(source.id)
+            news_domains.add(source.domain)
+        if len(news_ids) == 3:
+            break
     weak = any(not source.summary_eligible for source in sources)
     return {
         "status": "model_unavailable" if claims is None else "summarized" if claims else "weak_match" if weak else "no_summary",
@@ -566,6 +603,7 @@ def build_report(request: SearchRequest) -> dict:
         "domain_count": len({source.domain for source in sources}),
         "suggested_name": suggestion,
         "summary_mode": summary_mode,
+        "news_source_ids": news_ids,
     }
 
 
@@ -601,7 +639,8 @@ def retrieve_evidence(request: SearchRequest, translated: str = ""):
                   + (0.75 if re.search(r"[א-ת]", request.name) and
                      re.search(r"[א-ת]", " ".join(chunks)) else 0)),
         "person_signal": human,
-    }) for (source, _, human, matched), score in zip(documents, body_scores)]
+        "name_match": max(source.name_match, STRONG_NAME) if matching else source.name_match,
+    }) for (source, matching, human, matched), score in zip(documents, body_scores)]
     rescored.sort(key=lambda source: (-source.score, source.url))
     recent_news = sum(s.is_news and bool(s.published_at) and news_passage_bonus(s.published_at) >= 1.5
                       for s in rescored)
@@ -619,7 +658,9 @@ def retrieve_evidence(request: SearchRequest, translated: str = ""):
         hebrew_sources = [s for s in unique if re.search(r"[א-ת]", s.title)]
         if len(hebrew_sources) >= 3:
             unique = hebrew_sources
-    sources = include_biography(diversify(unique, 5), unique, [tokens(n) for n in names], 5)
+    name_tokens = [tokens(n) for n in names]
+    sources = include_biography(diversify(unique, 5), unique, name_tokens, 5)
+    sources = include_recent_news(sources, unique, name_tokens, 5)
     if not sources:
         return [], []
     pages = {source.id: pages.get(source.id, []) for source in sources}
