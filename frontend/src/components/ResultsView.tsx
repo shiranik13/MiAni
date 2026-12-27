@@ -295,6 +295,33 @@ export function ResultsView({
             </p>
           )}
 
+          {!!report.news_source_ids?.length && (
+            <section className="mb-7 border-t border-[var(--color-line)] pt-5">
+              <h2 className="mb-3 text-lg font-semibold text-[var(--color-ink)]">
+                {language === 'he' ? 'כותרות חדשות שנמצאו' : 'News headlines found'}
+              </h2>
+              <ul className="space-y-3">
+                {report.news_source_ids.map((id) => {
+                  const source = sourcesById.get(id);
+                  if (!source) return null;
+                  return (
+                    <li key={id}>
+                      <a href={source.url} target="_blank" rel="noopener noreferrer"
+                        className="font-medium text-[var(--color-lapis)] hover:underline">
+                        {source.title}
+                      </a>
+                      <div className="text-xs text-[var(--color-ink-muted)]">
+                        <bdi>{source.domain}</bdi>
+                        {source.published_at && <> · {new Date(source.published_at).toLocaleDateString(language === 'he' ? 'he-IL' : 'en-GB')}
+                          {!source.date_verified && (language === 'he' ? ' (תאריך לפי מנוע החיפוש)' : ' (date from search index)')}</>}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+
           {/* Sources list with clean underline tabs (zero box soup) */}
           <div className="border-t border-[var(--color-line)] pt-7">
             <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
