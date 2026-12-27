@@ -22,6 +22,8 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
   const [report, setReport] = useState<SearchReport | null>(null);
+  const [suggestion, setSuggestion] = useState<{ name: string; request: SearchRequestPayload } | null>(null);
+  const [confirmedName, setConfirmedName] = useState('');
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const activeSearch = useRef<AbortController | null>(null);
   useEffect(() => () => activeSearch.current?.abort(), []);
@@ -33,6 +35,7 @@ export default function App() {
     activeSearch.current = null;
     setBusy(false);
     setFeedback(null);
+    setSuggestion(null);
     setReport(samplePreviewReport);
   }
 
@@ -42,6 +45,7 @@ export default function App() {
     setBusy(false);
     setReport(null);
     setFeedback(null);
+    setSuggestion(null);
     window.setTimeout(() => {
       nameInputRef.current?.focus({ preventScroll: true });
     }, 80);
@@ -53,6 +57,7 @@ export default function App() {
     setBusy(true);
     setReport(null);
     setFeedback(null);
+    setSuggestion(null);
 
     const controller = new AbortController();
     activeSearch.current = controller;
@@ -89,6 +94,9 @@ export default function App() {
         });
       } else if (!response.ok) {
         throw new Error(typeof payload.detail === 'string' ? payload.detail : '');
+      } else if (payload.status === 'name_suggestion' && typeof payload.suggested_name === 'string') {
+        setConfirmedName('');
+        setSuggestion({ name: payload.suggested_name, request });
       } else if (payload.status === 'unconfirmed_person') {
         setFeedback({
           title: 'לא נמצאו מקורות מזוהים על אדם',
@@ -174,8 +182,26 @@ export default function App() {
                 onSearch={handleSearch}
                 onShowSample={showSample}
                 showSampleHint={isIdle}
+                confirmedName={confirmedName}
               />
             </motion.div>
+
+            {suggestion && (
+              <div dir="rtl" className="mx-auto mt-4 max-w-[760px] rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-4">
+                <p className="font-medium">האם התכוונת ל־<bdi>{suggestion.name}</bdi>?</p>
+                <div className="mt-3 flex flex-wrap gap-3 text-sm">
+                  <button type="button" className="rounded-lg bg-[var(--color-lapis)] px-4 py-2 text-white"
+                    onClick={() => {
+                      setConfirmedName(suggestion.name);
+                      void handleSearch({ ...suggestion.request, name: suggestion.name, spelling_confirmed: true });
+                    }}>כן, חיפוש בשם הזה</button>
+                  <button type="button" className="rounded-lg border border-[var(--color-line)] px-4 py-2"
+                    onClick={() => void handleSearch({ ...suggestion.request, spelling_confirmed: true })}>
+                    חיפוש כפי שהקלדתי
+                  </button>
+                </div>
+              </div>
+            )}
 
             <ResultsView
               busy={busy}

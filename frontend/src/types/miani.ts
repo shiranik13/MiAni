@@ -10,6 +10,7 @@ export type ReportStatus =
 
 export interface SearchRequestPayload {
   name: string;
+  spelling_confirmed?: boolean;
   alias?: string;
   affiliation?: string;
   field?: string;
@@ -26,6 +27,7 @@ export interface SourceItem {
   score?: number;
   summary_eligible: boolean;
   published_at?: string | null;
+  is_news?: boolean;
 }
 
 export interface EvidenceItem {

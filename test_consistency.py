@@ -108,7 +108,7 @@ class PersonAndRankingTests(unittest.TestCase):
         search=Mock()
         search.news.return_value=[]
         search.text.return_value=[hit]
-        with patch('app.DDGS') as ddgs:
+        with patch('app.DDGS') as ddgs, patch('app.hebrew_profile', return_value=None):
             ddgs.return_value.__enter__.return_value=search
             results=_search_web(SearchRequest(name='ענבר קציר'))
         self.assertEqual(search.text.call_args_list[0].kwargs['backend'],'yahoo')
