@@ -5,6 +5,7 @@ import re
 from collections import Counter
 from datetime import datetime, timezone
 from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
 import httpx
 import trafilatura
@@ -81,6 +82,11 @@ def fetch_passages(sources):
         async with httpx.AsyncClient(timeout=5, follow_redirects=True, trust_env=False) as client:
             async def fetch(source):
                 try:
+                    # The exact-title Hebrew API supplies an intro already.
+                    # Preserve it if the article HTML is unavailable or noisy.
+                    if ((urlsplit(source.url).hostname or "").endswith(".wikipedia.org")
+                            and len(source.snippet) > 430 and source.person_signal > 0):
+                        return source.id, passages(source.snippet)
                     async with asyncio.timeout(5):
                         async with client.stream("GET", source.url) as response:
                             response.raise_for_status()

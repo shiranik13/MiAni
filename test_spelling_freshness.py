@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from app import (SearchRequest, Source, Claim, _search_web, source_from_hit, rank_sources,
-                 app, hebrew_profile, source_person_signal, build_report)
+                 app, hebrew_profile, source_person_signal, build_report, profile_excerpts)
 from freshness import near_duplicate, publication_date, recency_bonus
 from name_correction import damerau, suggest_name
 from page_text import page_publication_date, news_passage_bonus, rank_passages
@@ -12,6 +12,14 @@ from response_writer import office_supported, DraftCitation
 
 
 class SpellingFreshnessTests(unittest.TestCase):
+    def test_profile_fallback_is_verbatim_and_labeled(self):
+        profile = Source(id=1, title="דנה כהן", domain="wikipedia.org",
+                         url="https://he.wikipedia.org/wiki/example", snippet="דנה כהן היא חוקרת באוניברסיטה.",
+                         person_signal=1)
+        result = profile_excerpts(SearchRequest(name="דנה כהן"), [profile], [(1, profile.snippet)])
+        self.assertEqual(result[0].evidence[0].quote, profile.snippet)
+        self.assertIn(profile.snippet, result[0].text)
+
     def test_wikipedia_lead_with_nickname(self):
         source = Source(id=1, title="בנימין נתניהו", domain="wikipedia.org",
                         url="https://he.wikipedia.org/wiki/test", snippet="בנימין (ביבי) נתניהו הוא פוליטיקאי ישראלי.")
