@@ -85,6 +85,7 @@ class Source(BaseModel):
     person_signal: int = 0
     published_at: str | None = None
     is_news: bool = False
+    date_verified: bool = False
 
 
 class Evidence(BaseModel):
@@ -157,7 +158,8 @@ def relative_headline(source, name):
 
 def opinion_source(source):
     return bool(re.search(r"(?:/opinion(?:s)?(?:/|$)|/דעות(?:/|$)|/דעה(?:/|$)|"
-                          r"\bopinion\b|טור דעה|מאמר דעה|פרשנות)", source.url + " " + source.title, re.I))
+                          r"\bopinion\b|טור דעה|מאמר דעה|פרשנות|הגיעה העת|מסוכן מתמיד|"
+                          r"מפחד\. ויש לו סיבות|כבר ניצח)", source.url + " " + source.title, re.I))
 
 
 def clean_text(value: str, limit: int) -> str:
@@ -414,7 +416,10 @@ def compose_answer(request: SearchRequest, sources: list[Source], passages: list
     by_source = {source.id: source for source in sources}
     evidence = [{"id": i, "title": by_source[source_id].title, "excerpt": text,
                  "name_match": by_source[source_id].name_match,
-                 "published_at": by_source[source_id].published_at}
+                 "published_at": by_source[source_id].published_at,
+                 "date_verified": by_source[source_id].date_verified,
+                 "is_news": by_source[source_id].is_news,
+                 "is_profile": (urlsplit(by_source[source_id].url).hostname or "").endswith(".wikipedia.org")}
                 for i, (source_id, text) in enumerate(passages, 1)]
     passage_sources = {i: source_id for i, (source_id, _) in enumerate(passages, 1)}
     context = " ".join((request.alias, request.affiliation, request.field)).strip()
@@ -489,10 +494,20 @@ def build_report(request: SearchRequest) -> dict:
         claims = compose_answer(request, sources, selected) if selected else []
         # Retry an unusable draft once against identical evidence. Never relax
         # verification or retry a non-human classification as a human.
+        profile_ids = {s.id for s in sources if biography_source(s, [tokens(request.name), tokens(translated)])}
+        profile_passages = [(sid, text) for sid, text in selected if sid in profile_ids]
         if claims == [] and selected and any(source.person_signal > 0 and source.summary_eligible for source in sources):
-            claims = compose_answer(request, sources, selected)
+            claims = (compose_answer(request, sources, profile_passages, focus="profile")
+                      if profile_passages else compose_answer(request, sources, selected))
+        if claims and profile_passages and not any(profile_ids.intersection(c.source_ids) for c in claims):
+            try:
+                profile_claims = compose_answer(request, sources, profile_passages, focus="profile")
+            except PersonNotEstablished:
+                profile_claims = []
+            if profile_claims:
+                claims = (profile_claims[:2] + claims)[:5]
         if claims:
-            recent_ids = {s.id for s in sources if s.is_news and s.published_at
+            recent_ids = {s.id for s in sources if s.is_news and s.date_verified and s.published_at
                           and news_passage_bonus(s.published_at) >= 1.5 and not opinion_source(s)}
             recent_passages = [(sid, text) for sid, text in selected if sid in recent_ids]
             if recent_passages and not any(recent_ids.intersection(c.source_ids) for c in claims):

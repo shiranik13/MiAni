@@ -361,7 +361,8 @@ export function ResultsView({
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.8rem] text-[var(--color-ink-muted)]">
                         <bdi>{source.domain}</bdi>
                         {source.published_at && (
-                          <span>{new Date(source.published_at).toLocaleDateString(language === 'he' ? 'he-IL' : 'en-GB')}</span>
+                          <span>{!source.date_verified && (language === 'he' ? 'לפי מנוע החיפוש · ' : 'Search index · ')}
+                            {new Date(source.published_at).toLocaleDateString(language === 'he' ? 'he-IL' : 'en-GB')}</span>
                         )}
                         {!source.summary_eligible && (
                           <>

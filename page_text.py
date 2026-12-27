@@ -97,6 +97,7 @@ def fetch_passages(sources):
                         published = page_publication_date(body)
                         if published:
                             source.published_at = published
+                            source.date_verified = True
                         return source.id, passages(text or source.snippet)
                 except Exception as exc:
                     log.warning("Page extraction failed for source %s: %s", source.id, type(exc).__name__)

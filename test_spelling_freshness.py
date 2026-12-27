@@ -8,6 +8,7 @@ from freshness import near_duplicate, publication_date, recency_bonus
 from name_correction import damerau, suggest_name
 from page_text import page_publication_date, news_passage_bonus, rank_passages
 from fastapi.testclient import TestClient
+from response_writer import office_supported, DraftCitation
 
 
 class SpellingFreshnessTests(unittest.TestCase):
@@ -18,7 +19,7 @@ class SpellingFreshnessTests(unittest.TestCase):
 
     def test_recent_evidence_is_added_only_when_verified(self):
         news = Source(id=2, title="Dana Cohen spoke", domain="example.org", url="https://example.org/2",
-                      snippet="Dana Cohen spoke at a conference.", is_news=True,
+                      snippet="Dana Cohen spoke at a conference.", is_news=True, date_verified=True,
                       published_at=datetime.now(timezone.utc).isoformat())
         bio = Claim(text="Dana Cohen is a researcher.", source_ids=[1])
         recent = Claim(text="Dana Cohen spoke at a conference.", source_ids=[2])
@@ -27,6 +28,12 @@ class SpellingFreshnessTests(unittest.TestCase):
             report = build_report(SearchRequest(name="Dana Cohen"))
         self.assertEqual([c.text for c in report["claims"]], [bio.text, recent.text])
         self.assertEqual(compose.call_args.kwargs["focus"], "recent")
+
+    def test_old_news_cannot_establish_current_office(self):
+        citation = DraftCitation(source_id=1, evidence="אביגדור ליברמן, שר הביטחון וממלא מקום ראש הממשלה")
+        self.assertFalse(office_supported("אביגדור ליברמן הוא שר הביטחון.", [citation],
+                         {1: {"is_news": True, "date_verified": False}}))
+        self.assertTrue(office_supported("אביגדור ליברמן כיהן כשר הביטחון.", [citation], {1: {}}))
 
     def test_hebrew_profile_rejects_disambiguation(self):
         response = Mock()

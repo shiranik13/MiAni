@@ -61,7 +61,7 @@ export default function App() {
 
     const controller = new AbortController();
     activeSearch.current = controller;
-    const timeout = window.setTimeout(() => controller.abort(), 100000);
+    const timeout = window.setTimeout(() => controller.abort(), 180000);
 
     try {
       const response = await fetch('/api/search', {

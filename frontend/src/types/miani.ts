@@ -28,6 +28,7 @@ export interface SourceItem {
   summary_eligible: boolean;
   published_at?: string | null;
   is_news?: boolean;
+  date_verified?: boolean;
 }
 
 export interface EvidenceItem {

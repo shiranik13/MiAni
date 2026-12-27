@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 from difflib import SequenceMatcher
 import unicodedata
+from datetime import datetime, timezone
 
 import httpx
 from pydantic import BaseModel, Field
@@ -157,6 +158,35 @@ def is_hebrew(text: str) -> bool:
     return hebrew_letters >= 12 and hebrew_letters * 2 > sum(char.isalpha() for char in text)
 
 
+OFFICE = re.compile(r"ראש הממשלה|ראש ממשלת|שר הביטחון|שרת הביטחון|שר האוצר|שרת האוצר|"
+                    r"ממלא מקום ראש הממשלה|ראש האופוזיציה|יו[״\" ]?ר האופוזיציה|"
+                    r"חבר הכנסת|חברת הכנסת|שר החוץ|שרת החוץ", re.I)
+PAST_OFFICE = re.compile(r"לשעבר|כיהן|כיהנה|שימש|שימשה|היה|הייתה|היתה|מילא|מילאה")
+CURRENT_OFFICE = re.compile(r"כיום|מכהן|מכהנת|מכהנים|הוא שר|היא שר|הוא ראש|היא ראש|"
+                            r"הוא חבר הכנסת|היא חברת הכנסת|ממלא כיום")
+
+
+def office_supported(sentence, citations, by_id):
+    """A title in an undated news excerpt cannot establish a current office."""
+    if not OFFICE.search(sentence) or PAST_OFFICE.search(sentence):
+        return True
+    for citation in citations:
+        source = by_id[citation.source_id]
+        quote = citation.evidence
+        if not OFFICE.search(quote) or not CURRENT_OFFICE.search(quote):
+            continue
+        if source.get("is_profile"):
+            return True
+        if source.get("date_verified") and source.get("published_at"):
+            try:
+                age = (datetime.now(timezone.utc) - datetime.fromisoformat(source["published_at"])).days
+                if 0 <= age <= 30:
+                    return True
+            except (ValueError, TypeError):
+                pass
+    return False
+
+
 def distinct_findings(findings, name):
     """Drop repeated facts, preserving changed numbers and explicit negation."""
     result = []
@@ -250,8 +280,11 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
         "developments explicitly about this person, then relevant background. Use the dated news "
         "passages for recent developments. Avoid filling the answer with old biography when recent "
         "relevant evidence is available. Do not describe an opinion, prediction or allegation as a fact. "
-        "Do not infer that an appointment is current from an old report. If sources explicitly disagree "
-        "about a fact such as a birth date, state the disagreement with citations to both, or omit the fact "
+        "Do not infer that an appointment is current from an old report. "
+        "A news headline or a title before a name does not establish a current office. Only state a current "
+        "office when a profile explicitly says it is current, or a recently verified publication explicitly "
+        "states that the person currently holds it. Otherwise describe a documented past role or omit it. "
+        "If sources explicitly disagree about a fact such as a birth date, state the disagreement with citations to both, or omit the fact "
         "if it cannot be supported. Never silently choose one conflicting value. "
         "If sources describe different people with the same name, focus on the strongest coherent set of "
         "evidence about one person; omit unrelated sources rather than merging identities or discarding valid facts. "
@@ -274,6 +307,12 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
             "Start each sentence with the person's name, attribute statements and allegations to their speaker, "
             "and use a complete supporting quote. Return no findings if no such development is supported. "
             "These instructions take priority over the general biography format."
+        )
+    elif focus == "profile":
+        instructions += (
+            "For this request use only the biographical profile passages. Provide a short identity "
+            "and up to two distinct documented background facts. Do not infer a current office from "
+            "a past appointment. Copy supporting quotes for each finding."
         )
     messages = [
         {"role": "system", "content": instructions},
@@ -356,6 +395,9 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
             continue
         if set(re.findall(r"\d+", sentence)) - set(re.findall(r"\d+", " ".join(source_texts))):
             rejected['numbers'] += 1
+            continue
+        if not office_supported(sentence, finding.citations, by_id):
+            rejected['format'] += 1
             continue
         sentence_key = sentence.casefold().rstrip(".!?")
         if sentence_key in seen_sentences:
