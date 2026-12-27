@@ -2,7 +2,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
-from app import SearchRequest, Source, _search_web, source_from_hit, rank_sources, app, hebrew_profile
+from app import (SearchRequest, Source, Claim, _search_web, source_from_hit, rank_sources,
+                 app, hebrew_profile, source_person_signal, build_report)
 from freshness import near_duplicate, publication_date, recency_bonus
 from name_correction import damerau, suggest_name
 from page_text import page_publication_date, news_passage_bonus, rank_passages
@@ -10,6 +11,23 @@ from fastapi.testclient import TestClient
 
 
 class SpellingFreshnessTests(unittest.TestCase):
+    def test_wikipedia_lead_with_nickname(self):
+        source = Source(id=1, title="בנימין נתניהו", domain="wikipedia.org",
+                        url="https://he.wikipedia.org/wiki/test", snippet="בנימין (ביבי) נתניהו הוא פוליטיקאי ישראלי.")
+        self.assertGreater(source_person_signal(source, source.snippet, ["בנימין נתניהו"]), 0)
+
+    def test_recent_evidence_is_added_only_when_verified(self):
+        news = Source(id=2, title="Dana Cohen spoke", domain="example.org", url="https://example.org/2",
+                      snippet="Dana Cohen spoke at a conference.", is_news=True,
+                      published_at=datetime.now(timezone.utc).isoformat())
+        bio = Claim(text="Dana Cohen is a researcher.", source_ids=[1])
+        recent = Claim(text="Dana Cohen spoke at a conference.", source_ids=[2])
+        with (patch("app.retrieve_evidence", return_value=([news], [(2, news.snippet)])),
+              patch("app.compose_answer", side_effect=[[bio], [recent]]) as compose):
+            report = build_report(SearchRequest(name="Dana Cohen"))
+        self.assertEqual([c.text for c in report["claims"]], [bio.text, recent.text])
+        self.assertEqual(compose.call_args.kwargs["focus"], "recent")
+
     def test_hebrew_profile_rejects_disambiguation(self):
         response = Mock()
         response.json.return_value = {"query": {"pages": {"1": {

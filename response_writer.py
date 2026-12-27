@@ -216,7 +216,8 @@ def paragraph_flow(findings, name):
     return findings
 
 
-def write_answer(name: str, sources: list[dict], model_url: str, model_name: str, context: str = "") -> list[DraftFinding] | None:
+def write_answer(name: str, sources: list[dict], model_url: str, model_name: str, context: str = "",
+                 focus: str = "balanced") -> list[DraftFinding] | None:
     language = "Hebrew" if HEBREW.search(name) else "English"
     instructions = (
         f"Write ONE coherent, concise biographical paragraph in {language}, represented as 3–5 findings in reading order "
@@ -266,6 +267,14 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
         'Return JSON in this shape: {"subject_type":"person","findings":[{"sentence":"...",'
         '"citations":[{"source_id":1,"evidence":"..."}]}]}.'
     )
+    if focus == "recent":
+        instructions += (
+            "For this request, extract one or two distinct recent developments explicitly about the named person "
+            "from the supplied news passages. Omit general biography, birth, childhood, and old appointments. "
+            "Start each sentence with the person's name, attribute statements and allegations to their speaker, "
+            "and use a complete supporting quote. Return no findings if no such development is supported. "
+            "These instructions take priority over the general biography format."
+        )
     messages = [
         {"role": "system", "content": instructions},
         {"role": "user", "content": json.dumps({"name": name, "context": context, "sources": sources}, ensure_ascii=False)},
@@ -390,4 +399,5 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
         return None
     accepted = set(supported.supported)
     logging.getLogger('miani.retrieval').info('answer supported=%s',len(accepted))
-    return paragraph_flow([finding for i, finding in enumerate(findings, 1) if i in accepted], name)
+    verified = [finding for i, finding in enumerate(findings, 1) if i in accepted]
+    return verified if focus == "recent" else paragraph_flow(verified, name)
