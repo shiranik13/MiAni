@@ -24,6 +24,7 @@ from person_profiles import person_signal, authority_bonus, generic_people_index
 from snapshots import SnapshotCache, cache_key
 from name_correction import suggest_name
 from freshness import publication_date, recency_bonus, near_duplicate
+from structured_profile import structured_profile
 
 
 FRONTEND = Path(__file__).resolve().parent / "frontend" / "dist"
@@ -523,6 +524,52 @@ def has_biographical_fact(text):
         r"professor|writer|scientist|lawyer|physician|artist))\b", text, re.I))
 
 
+def structured_report(request, sources, profile):
+    """Present structured statements as recorded, without inferring a current office."""
+    source_id = max((s.id for s in sources), default=0) + 1
+    jobs = ", ".join(profile["jobs"])
+    roles = ", ".join(profile["roles"][:3])
+    url = "https://www.wikidata.org/wiki/" + profile["id"]
+    source = Source(id=source_id, title=profile["name"] + " – ויקינתונים", url=url,
+                    domain="wikidata.org", snippet="עיסוקים מתועדים: " + jobs +
+                    (". תפקידים מתועדים: " + roles if roles else ""), person_signal=1,
+                    name_match=1, summary_eligible=True)
+    job_list = profile["jobs"]
+    female = {"פוליטיקאי": "פוליטיקאית", "מדינאי": "מדינאית", "איש צבא": "אשת צבא",
+              "גנרל": "גנרלית", "קצין": "קצינה", "דיפלומט": "דיפלומטית", "חוקר": "חוקרת",
+              "מדען": "מדענית", "סופר": "סופרת", "עיתונאי": "עיתונאית", "שחקן": "שחקנית",
+              "זמר": "זמרת", "רופא": "רופאה", "עורך דין": "עורכת דין"}
+    gender = profile.get("gender")
+    if gender == "Q6581072":
+        job_list = [female.get(j, j) for j in job_list]
+    if gender in {"Q6581097", "Q6581072"}:
+        connector = "הוא" if gender == "Q6581097" else "היא"
+        description = ", ".join(job_list[:-1]) + (" ו" if len(job_list) > 1 else "") + job_list[-1]
+        identity = f"{request.name} {connector} {description}."
+    else:
+        identity = f"העיסוקים המתועדים של {request.name} כוללים {jobs}."
+    claims = [Claim(text=identity, source_ids=[source_id],
+                    evidence=[Evidence(source_id=source_id, passage_id=1, quote="P106: " + jobs)])]
+    if roles:
+        claims.append(Claim(text=f"בין התפקידים המתועדים בוויקינתונים מופיעים {roles}.",
+                            source_ids=[source_id], evidence=[Evidence(
+                                source_id=source_id, passage_id=2, quote="P39: " + roles)]))
+    age = None
+    if profile["born"]:
+        born, today = profile["born"], date.today()
+        years = today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+        if 0 <= years <= 120:
+            age = {"value": years, "source_id": source_id}
+    sources = [source, *sources[:4]]
+    news_ids = [s.id for s in sources if s.is_news and s.published_at and not opinion_source(s)
+                and news_passage_bonus(s.published_at) >= 1.5][:3]
+    return {"status": "summarized", "summary_mode": "structured", "age": age, "sources": sources,
+            "claims": claims, "summary": " ".join(c.text for c in claims),
+            "source_count": len(sources), "domain_count": len({s.domain for s in sources}),
+            "name_only": not (request.affiliation or request.field), "search_limited": True,
+            "weak_match": False, "news_source_ids": news_ids}
+
+
 @app.get("/", include_in_schema=False)
 def home() -> FileResponse:
     index = FRONTEND / "index.html"
@@ -543,7 +590,7 @@ def run_search(request: SearchRequest, response: Response) -> dict:
     if suggestion:
         return {"status": "name_suggestion", "suggested_name": suggestion}
     key = cache_key([request.model_dump(), MODEL_URL, MODEL_NAME, SEARCH_BACKEND,
-                     bool(os.getenv("GROQ_API_KEY")), "biography-intro-v4"])
+                     bool(os.getenv("GROQ_API_KEY")), "biography-intro-v5"])
     if os.getenv("MIANI_CACHE_ENABLED", "1") == "0":
         return build_report(request)
     result, state = REPORT_SNAPSHOTS.load(
@@ -572,6 +619,14 @@ def build_report(request: SearchRequest) -> dict:
         (sources, selected), _ = EVIDENCE_SNAPSHOTS.load(
             key, lambda: retrieve_evidence(request, translated),
             acceptable=lambda pair: bool(pair[1]), stale_on_error=False)
+    has_profile = any(biography_source(s, [tokens(request.name)]) for s in sources)
+    if not has_profile:
+        structured = structured_profile(request.name)
+        if structured:
+            # A name alone cannot disambiguate a different person from the
+            # institution or field supplied by the user.
+            if not (request.affiliation or request.field):
+                return structured_report(request, sources, structured)
     if not sources:
         return {"status": "empty", "sources": [], "claims": []}
     hint_count = sum(bool(hint) for hint in (request.affiliation, request.field))
@@ -601,6 +656,10 @@ def build_report(request: SearchRequest) -> dict:
         if excerpts:
             claims = excerpts
             summary_mode = "extractive"
+    if not claims and has_profile and not (request.affiliation or request.field):
+        structured = structured_profile(request.name)
+        if structured:
+            return structured_report(request, sources, structured)
     news_sources = [s for s in sources if s.is_news and s.published_at and not opinion_source(s)
                     and news_passage_bonus(s.published_at) >= 1.5
                     and (not re.search(r"[א-ת]", request.name) or re.search(r"[א-ת]", s.title))]
