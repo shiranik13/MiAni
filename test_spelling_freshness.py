@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from app import (SearchRequest, Source, Claim, _search_web, source_from_hit, rank_sources,
-                 app, hebrew_profile, source_person_signal, build_report, profile_excerpts)
+                 app, hebrew_profile, source_person_signal, build_report, profile_excerpts, profile_age)
 from freshness import near_duplicate, publication_date, recency_bonus
 from name_correction import damerau, suggest_name
 from page_text import page_publication_date, news_passage_bonus, rank_passages
@@ -25,17 +25,30 @@ class SpellingFreshnessTests(unittest.TestCase):
                         url="https://he.wikipedia.org/wiki/test", snippet="בנימין (ביבי) נתניהו הוא פוליטיקאי ישראלי.")
         self.assertGreater(source_person_signal(source, source.snippet, ["בנימין נתניהו"]), 0)
 
-    def test_recent_evidence_is_added_only_when_verified(self):
+    def test_biography_precedes_news_in_introduction(self):
         news = Source(id=2, title="Dana Cohen spoke", domain="example.org", url="https://example.org/2",
                       snippet="Dana Cohen spoke at a conference.", is_news=True, date_verified=True,
                       published_at=datetime.now(timezone.utc).isoformat())
+        profile = Source(id=1, title="Dana Cohen", domain="wikipedia.org",
+                         url="https://en.wikipedia.org/wiki/Dana_Cohen", snippet="Dana Cohen is a researcher.",
+                         person_signal=1)
         bio = Claim(text="Dana Cohen is a researcher.", source_ids=[1])
-        recent = Claim(text="Dana Cohen spoke at a conference.", source_ids=[2])
-        with (patch("app.retrieve_evidence", return_value=([news], [(2, news.snippet)])),
-              patch("app.compose_answer", side_effect=[[bio], [recent]]) as compose):
+        with (patch("app.retrieve_evidence", return_value=([news, profile], [(2, news.snippet), (1, profile.snippet)])),
+              patch("app.compose_answer", return_value=[bio]) as compose):
             report = build_report(SearchRequest(name="Dana Cohen"))
-        self.assertEqual([c.text for c in report["claims"]], [bio.text, recent.text])
-        self.assertEqual(compose.call_args.kwargs["focus"], "recent")
+        self.assertEqual([c.text for c in report["claims"]], [bio.text])
+        self.assertEqual(compose.call_args.args[2], [(1, profile.snippet)])
+        self.assertEqual(compose.call_args.kwargs["focus"], "profile")
+
+    def test_age_requires_explicit_birth_date_in_profile(self):
+        profile = Source(id=1, title="דנה כהן", domain="wikipedia.org",
+                         url="https://he.wikipedia.org/wiki/test",
+                         snippet="דנה כהן (נולדה ב-21 באוקטובר 1970) היא חוקרת.", person_signal=1)
+        age = profile_age(SearchRequest(name="דנה כהן"), [profile])
+        today = datetime.now().date()
+        self.assertEqual(age["value"], today.year - 1970 - ((today.month, today.day) < (10, 21)))
+        self.assertIsNone(profile_age(SearchRequest(name="דנה כהן"), [profile.model_copy(
+            update={"snippet": "דנה כהן היא חוקרת."})]))
 
     def test_old_news_cannot_establish_current_office(self):
         citation = DraftCitation(source_id=1, evidence="אביגדור ליברמן, שר הביטחון וממלא מקום ראש הממשלה")
