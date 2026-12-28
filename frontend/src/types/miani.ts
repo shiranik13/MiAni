@@ -44,6 +44,7 @@ export interface ClaimItem {
 }
 
 export interface SearchReport {
+  age?: { value: number; source_id: number } | null;
   summary_mode?: 'generated' | 'extractive';
   news_source_ids?: number[];
   suggested_name?: string | null;

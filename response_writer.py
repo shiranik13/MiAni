@@ -310,9 +310,13 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
         )
     elif focus == "profile":
         instructions += (
-            "For this request use only the biographical profile passages. Provide a short identity "
-            "and up to two distinct documented background facts. Do not infer a current office from "
-            "a past appointment. Copy supporting quotes for each finding."
+            "For this request write a short introduction to the person in 2–3 sentences. "
+            "First say who they are and their central role or profession. Then describe what they do "
+            "today only if explicitly supported, and one or two important earlier roles, achievements "
+            "or background facts. Prefer lasting biographical information over isolated news events, "
+            "quotes, visits, opinions and controversies. Do not infer a current office from a past "
+            "appointment. A birth year or age is optional and must be supported. Copy a complete "
+            "supporting quote for each finding. Return fewer sentences if evidence is insufficient."
         )
     messages = [
         {"role": "system", "content": instructions},

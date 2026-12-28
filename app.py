@@ -5,6 +5,7 @@ import re
 import time
 import unicodedata
 from collections import Counter
+from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit, unquote
 import httpx
@@ -487,6 +488,41 @@ def profile_excerpts(request, sources, selected):
     return []
 
 
+def profile_age(request, sources):
+    """Calculate age only from an explicit full birth date in a matching profile."""
+    months = {name: i for i, name in enumerate(
+        "ינואר פברואר מרץ אפריל מאי יוני יולי אוגוסט ספטמבר אוקטובר נובמבר דצמבר".split(), 1)}
+    names = [tokens(n) for n in (request.name, request.alias) if n]
+    for source in sources:
+        if not biography_source(source, names):
+            continue
+        lead = "".join(c for c in unicodedata.normalize("NFKD", source.snippet[:500])
+                       if not unicodedata.combining(c))
+        match = re.search(r"\b(?:נולד|נולדה)\s+ב[\s־-]*(\d{1,2})\s+ב(" + "|".join(months) +
+                          r")\s+(\d{4})\b", lead)
+        if not match:
+            continue
+        if match.start() > 180 or tokens(request.name)[-1] not in tokens(lead[:match.start()]):
+            continue
+        try:
+            born = date(int(match[3]), months[match[2]], int(match[1]))
+        except ValueError:
+            continue
+        today = date.today()
+        age = today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+        if 0 <= age <= 120:
+            return {"value": age, "source_id": source.id}
+    return None
+
+
+def has_biographical_fact(text):
+    return bool(re.search(
+        r"\b(?:נולד|נולדה|כיהן|כיהנה|שימש|שימשה|למד|למדה|ייסד|ייסדה|"
+        r"הוא פוליטיקאי|היא פוליטיקאית|הוא חוקר|היא חוקרת|הוא סופר|היא סופרת|"
+        r"הוא פרופסור|היא פרופסורית|born|served as|is an? (?:politician|researcher|"
+        r"professor|writer|scientist|lawyer|physician|artist))\b", text, re.I))
+
+
 @app.get("/", include_in_schema=False)
 def home() -> FileResponse:
     index = FRONTEND / "index.html"
@@ -507,7 +543,7 @@ def run_search(request: SearchRequest, response: Response) -> dict:
     if suggestion:
         return {"status": "name_suggestion", "suggested_name": suggestion}
     key = cache_key([request.model_dump(), MODEL_URL, MODEL_NAME, SEARCH_BACKEND,
-                     bool(os.getenv("GROQ_API_KEY")), "recent-evidence-v3"])
+                     bool(os.getenv("GROQ_API_KEY")), "biography-intro-v4"])
     if os.getenv("MIANI_CACHE_ENABLED", "1") == "0":
         return build_report(request)
     result, state = REPORT_SNAPSHOTS.load(
@@ -540,37 +576,23 @@ def build_report(request: SearchRequest) -> dict:
         return {"status": "empty", "sources": [], "claims": []}
     hint_count = sum(bool(hint) for hint in (request.affiliation, request.field))
     try:
-        claims = compose_answer(request, sources, selected) if selected else []
-        # Retry an unusable draft once against identical evidence. Never relax
-        # verification or retry a non-human classification as a human.
         profile_ids = {s.id for s in sources if biography_source(s, [tokens(request.name), tokens(translated)])}
         profile_passages = [(sid, text) for sid, text in selected if sid in profile_ids]
-        if claims == [] and selected and any(source.person_signal > 0 and source.summary_eligible for source in sources):
-            claims = (compose_answer(request, sources, profile_passages, focus="profile")
-                      if profile_passages else compose_answer(request, sources, selected))
-        if claims and profile_passages and not any(profile_ids.intersection(c.source_ids) for c in claims):
-            try:
-                profile_claims = compose_answer(request, sources, profile_passages, focus="profile")
-            except PersonNotEstablished:
-                profile_claims = []
-            if profile_claims:
-                claims = (profile_claims[:2] + claims)[:5]
+        # Prefer biographical evidence for the introduction. News stays in its
+        # own list and should never turn a single remark into the person's bio.
+        background = [(sid, text) for sid, text in selected
+                      if any(s.id == sid and not s.is_news and s.person_signal > 0 for s in sources)]
+        news_background = [(sid, text) for sid, text in selected if has_biographical_fact(text)]
+        biography = profile_passages or background or news_background or selected
+        claims = compose_answer(request, sources, biography, focus="profile") if biography else []
+        if not (profile_passages or background or news_background):
+            claims = []
+        if claims == [] and (profile_passages or background or news_background) and any(
+            source.person_signal > 0 and source.summary_eligible for source in sources
+        ):
+            claims = compose_answer(request, sources, biography, focus="profile")
         if claims:
-            recent_ids = {s.id for s in sources if s.is_news and s.date_verified and s.published_at
-                          and news_passage_bonus(s.published_at) >= 1.5 and not opinion_source(s)}
-            recent_passages = [(sid, text) for sid, text in selected if sid in recent_ids]
-            if recent_passages and not any(recent_ids.intersection(c.source_ids) for c in claims):
-                try:
-                    recent_claims = compose_answer(request, sources, recent_passages, focus="recent")
-                except PersonNotEstablished:
-                    recent_claims = []
-                for claim in recent_claims or []:
-                    words = set(tokens(claim.text)) - set(tokens(request.name))
-                    if any(len(words & (set(tokens(c.text)) - set(tokens(request.name)))) /
-                           max(1, len(words | (set(tokens(c.text)) - set(tokens(request.name))))) >= .7 for c in claims):
-                        continue
-                    claims.insert(min(1, len(claims)), claim)
-                    claims = claims[:5]
+            claims = claims[:3]
     except PersonNotEstablished:
         return {"status": "unconfirmed_person", "sources": [], "claims": [], "summary": ""}
     summary_mode = "generated"
@@ -603,6 +625,7 @@ def build_report(request: SearchRequest) -> dict:
         "domain_count": len({source.domain for source in sources}),
         "suggested_name": suggestion,
         "summary_mode": summary_mode,
+        "age": profile_age(request, sources),
         "news_source_ids": news_ids,
     }
 

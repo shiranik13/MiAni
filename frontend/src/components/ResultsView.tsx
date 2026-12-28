@@ -265,6 +265,16 @@ export function ResultsView({
           )}
 
           {/* A single readable paragraph; per-sentence evidence remains available. */}
+          {report.age && sourcesById.has(report.age.source_id) && (
+            <p className="mb-3 text-sm text-[var(--color-ink-muted)]">
+              {language === 'he' ? 'גיל' : 'Age'} {report.age.value}
+              {' · '}
+              <button type="button" onClick={() => handleJumpToSource(report.age!.source_id)}
+                className="text-[var(--color-lapis)] hover:underline">
+                {language === 'he' ? 'מקור תאריך הלידה' : 'Birth date source'}
+              </button>
+            </p>
+          )}
           {report.claims.length > 0 && (
             <div className="mb-6">
               {report.summary_mode === 'extractive' && (
