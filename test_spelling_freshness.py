@@ -3,7 +3,8 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from app import (SearchRequest, Source, Claim, _search_web, source_from_hit, rank_sources,
-                 app, hebrew_profile, source_person_signal, build_report, profile_excerpts, profile_age)
+                 app, hebrew_profile, source_person_signal, build_report, profile_excerpts, profile_age,
+                 structured_report)
 from freshness import near_duplicate, publication_date, recency_bonus
 from name_correction import damerau, suggest_name
 from page_text import page_publication_date, news_passage_bonus, rank_passages
@@ -12,6 +13,16 @@ from response_writer import office_supported, DraftCitation
 
 
 class SpellingFreshnessTests(unittest.TestCase):
+    def test_structured_profile_is_labeled_and_does_not_assume_current_role(self):
+        from datetime import date
+        profile = {"id": "Q123", "name": "יאיר גולן", "jobs": ["פוליטיקאי", "קצין"], "roles": ["חבר הכנסת"],
+                   "born": date(1962, 5, 14), "gender": "Q6581097"}
+        report = structured_report(SearchRequest(name="יאיר גולן"), [], profile)
+        self.assertEqual(report["summary_mode"], "structured")
+        self.assertEqual(report["age"]["source_id"], report["sources"][0].id)
+        self.assertIn("פוליטיקאי", report["claims"][0].text)
+        self.assertIn("המתועדים", report["claims"][1].text)
+
     def test_profile_fallback_is_verbatim_and_labeled(self):
         profile = Source(id=1, title="דנה כהן", domain="wikipedia.org",
                          url="https://he.wikipedia.org/wiki/example", snippet="דנה כהן היא חוקרת באוניברסיטה.",
@@ -95,6 +106,7 @@ class SpellingFreshnessTests(unittest.TestCase):
         self.assertEqual(suggest_name("בנימן נתניהו"), "בנימין נתניהו")
         self.assertIsNone(suggest_name("בנימין נתניהו"))
         self.assertIsNone(suggest_name("עלי סלאם"))
+        self.assertIsNone(suggest_name("יאיר גולן"))
         self.assertEqual(damerau("abcd", "abdc"), 1)
 
     def test_publication_dates_and_bounded_bonus(self):

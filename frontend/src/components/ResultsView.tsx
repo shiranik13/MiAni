@@ -282,6 +282,11 @@ export function ResultsView({
                   {language === 'he' ? 'קטעים ישירים מהמקור הביוגרפי' : 'Direct excerpts from the biographical source'}
                 </p>
               )}
+              {report.summary_mode === 'structured' && (
+                <p className="mb-2 text-sm text-[var(--color-ink-muted)]">
+                  {language === 'he' ? 'היכרות לפי הנתונים המובנים בוויקינתונים' : 'Introduction from structured Wikidata records'}
+                </p>
+              )}
               <p className="max-w-[68ch] text-[1.16rem] font-medium leading-[1.9] text-[var(--color-ink)] md:text-[1.24rem]">
                 {report.claims.map((claim) => claim.text).join(' ')}
               </p>
