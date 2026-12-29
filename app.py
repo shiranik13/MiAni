@@ -19,13 +19,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from response_writer import (english_name, write_answer, PersonNotEstablished, OFFICE,
                              CURRENT_OFFICE, office_supported)
-from page_text import fetch_passages, rank_passages, news_passage_bonus
+from page_text import fetch_passages, rank_passages, news_passage_bonus, passages
 from retrieval import tokens, contains_phrase, name_quality, bm25_scores, STRONG_NAME
 from person_profiles import person_signal, authority_bonus, generic_people_index
 from snapshots import SnapshotCache, cache_key
 from name_correction import suggest_name
 from freshness import publication_date, recency_bonus, near_duplicate
-from structured_profile import structured_profile
+from structured_profile import structured_profile, OCCUPATIONS
 
 
 FRONTEND = Path(__file__).resolve().parent / "frontend" / "dist"
@@ -89,6 +89,7 @@ class Source(BaseModel):
     published_at: str | None = None
     is_news: bool = False
     date_verified: bool = False
+    profile_text: str = Field(default="", exclude=True)
 
 
 class Evidence(BaseModel):
@@ -242,7 +243,8 @@ def hebrew_profile(name: str) -> Source | None:
             if not source or source_person_signal(source, text[:1400], [name]) <= 0:
                 continue
             if source:
-                return source.model_copy(update={"snippet": clean_text(text, 1400)})
+                lead = clean_text(text, 3000)
+                return source.model_copy(update={"snippet": lead[:1400], "profile_text": lead})
     except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
         log.warning("Hebrew profile lookup failed: %s", type(exc).__name__)
     return None
@@ -434,7 +436,9 @@ def rank_sources(request: SearchRequest, sources: list[Source], translated: str 
     ranked.sort(key=lambda s: (not s.summary_eligible, -s.score, canonical_url(s.url)))
     log.info("after_name_filter=%s eligible=%s", len(ranked), sum(s.summary_eligible for s in ranked))
     chosen = include_biography(diversify(ranked, limit, 3 if limit > 5 else 2), ranked, names, limit)
-    return [s.model_copy(update={"id": i}) for i, s in enumerate(chosen, 1)]
+    return [s.model_copy(update={"id": i, "profile_text": s.profile_text or s.snippet
+                                if biography_source(s, names) else s.profile_text})
+            for i, s in enumerate(chosen, 1)]
 
 
 def compose_answer(request: SearchRequest, sources: list[Source], passages: list[tuple[int, str]],
@@ -465,19 +469,37 @@ def compose_answer(request: SearchRequest, sources: list[Source], passages: list
 
 
 def profile_excerpts(request, sources, selected):
-    """Return clearly labeled verbatim profile excerpts if generation is unavailable."""
+    """Extract an identity lead and documented background from the profile."""
     names = [tokens(n) for n in (request.name, request.alias) if n]
     for source in sources:
         if not biography_source(source, names):
             continue
-        text = next((text for sid, text in selected if sid == source.id), "")
+        text = source.profile_text or next((text for sid, text in selected if sid == source.id), "")
+        text = re.sub(r"\[\d+\]", "", text)
         sentences = re.split(r"(?<=[.!?])\s+|\n+", text)
         result = []
+        if re.search(r"[א-ת]", request.name):
+            occupations = "|".join(re.escape(job) for job in sorted(OCCUPATIONS, key=len, reverse=True))
+            for sentence in sentences[:3]:
+                match = re.search(r"\b(?:הוא|היא)\s+(?:" + occupations + r")(?:\s+ישראל(?:י|ית))?\b", sentence)
+                if not match or len(sentence) > 1500:
+                    continue
+                if tokens(request.name)[-1] not in tokens(sentence[:match.start()]):
+                    continue
+                result.append(Claim(text=f"{request.name} {match[0]}.", source_ids=[source.id],
+                    evidence=[Evidence(source_id=source.id, passage_id=1, quote=sentence.strip())]))
+                break
+            if not result:
+                continue
         for sentence in sentences:
             sentence = sentence.strip()
             if not 25 <= len(sentence) <= 300 or not sentence.endswith((".", "!", "?")):
                 continue
             if sentence.endswith(("...", "…")):
+                continue
+            if not has_biographical_fact(sentence):
+                continue
+            if result and not re.search(r"\b(?:כיהן|כיהנה|שימש|שימשה|בעבר)\b", sentence):
                 continue
             if OFFICE.search(sentence) and not office_supported(sentence, [], {}):
                 continue
@@ -657,17 +679,19 @@ def build_report(request: SearchRequest) -> dict:
         if claims:
             claims = claims[:3]
     except PersonNotEstablished:
-        return {"status": "unconfirmed_person", "sources": [], "claims": [], "summary": ""}
+        if not has_profile or request.affiliation or request.field:
+            return {"status": "unconfirmed_person", "sources": [], "claims": [], "summary": ""}
+        claims = []
     summary_mode = "generated"
+    if not claims and has_profile and not (request.affiliation or request.field):
+        structured = structured_profile(request.name)
+        if structured:
+            return structured_report(request, sources, structured)
     if not claims:
         excerpts = profile_excerpts(request, sources, selected)
         if excerpts:
             claims = excerpts
             summary_mode = "extractive"
-    if not claims and has_profile and not (request.affiliation or request.field):
-        structured = structured_profile(request.name)
-        if structured:
-            return structured_report(request, sources, structured)
     news_sources = [s for s in sources if s.is_news and s.published_at and not opinion_source(s)
                     and news_passage_bonus(s.published_at) >= 1.5
                     and (not re.search(r"[א-ת]", request.name) or re.search(r"[א-ת]", s.title))]
@@ -761,6 +785,12 @@ def retrieve_evidence(request: SearchRequest, translated: str = ""):
         name_quality(tokens(source.title), tokens(name)) >= STRONG_NAME for name in names)}
     selected = rank_passages(pages, " ".join((*names, *hints)), names=names, hints=hints, profile_ids=profiles,
                              news_dates={s.id: s.published_at for s in sources if s.is_news})
+    for source in reversed(sources):
+        if source.id in profiles and source.profile_text:
+            lead = passages(source.profile_text)[:2]
+            if lead:
+                selected = ([(source.id, text) for text in lead] +
+                            [(sid, text) for sid, text in selected if sid != source.id])[:8]
     eligible_ids = {sid for sid, _ in selected}
     sources = [s.model_copy(update={"summary_eligible": s.id in eligible_ids}) for s in sources]
     best = {}
