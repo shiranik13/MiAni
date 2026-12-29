@@ -29,7 +29,14 @@ class SpellingFreshnessTests(unittest.TestCase):
                          person_signal=1)
         result = profile_excerpts(SearchRequest(name="דנה כהן"), [profile], [(1, profile.snippet)])
         self.assertEqual(result[0].evidence[0].quote, profile.snippet)
-        self.assertIn(profile.snippet, result[0].text)
+        self.assertIn("דנה כהן היא חוקרת", result[0].text)
+
+    def test_profile_fallback_uses_identity_before_unverified_office(self):
+        profile = Source(id=1, title="יאיר גולן", domain="wikipedia.org",
+                         url="https://he.wikipedia.org/wiki/test", person_signal=1,
+                         snippet="יאיר גולן הוא פוליטיקאי ישראלי המשמש כשר לביטחון הפנים.")
+        claims = profile_excerpts(SearchRequest(name="יאיר גולן"), [profile], [(1, profile.snippet)])
+        self.assertEqual(claims[0].text, "יאיר גולן הוא פוליטיקאי ישראלי.")
 
     def test_wikipedia_lead_with_nickname(self):
         source = Source(id=1, title="בנימין נתניהו", domain="wikipedia.org",
