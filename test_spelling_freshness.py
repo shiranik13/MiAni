@@ -67,6 +67,16 @@ class SpellingFreshnessTests(unittest.TestCase):
                          {1: {"is_news": True, "date_verified": False}}))
         self.assertTrue(office_supported("אביגדור ליברמן כיהן כשר הביטחון.", [citation], {1: {}}))
 
+    def test_profile_alone_cannot_establish_current_office(self):
+        citation = DraftCitation(source_id=1, evidence="יאיר גולן משמש כשר לביטחון הפנים וסגן ראש הממשלה")
+        sentence = "יאיר גולן משמש כשר לביטחון הפנים וסגן ראש הממשלה."
+        self.assertFalse(office_supported(sentence, [citation], {1: {"is_profile": True}}))
+        from datetime import datetime, timezone
+        dated = {"date_verified": True, "published_at": datetime.now(timezone.utc).isoformat()}
+        self.assertTrue(office_supported(sentence, [citation], {1: dated}))
+        different = DraftCitation(source_id=1, evidence="יאיר גולן משמש כראש מפלגת הדמוקרטים")
+        self.assertFalse(office_supported(sentence, [different], {1: dated}))
+
     def test_hebrew_profile_rejects_disambiguation(self):
         response = Mock()
         response.json.return_value = {"query": {"pages": {"1": {
