@@ -279,7 +279,7 @@ export function ResultsView({
             <div className="mb-6">
               {report.summary_mode === 'extractive' && (
                 <p className="mb-2 text-sm text-[var(--color-ink-muted)]">
-                  {language === 'he' ? 'קטעים ישירים מהמקור הביוגרפי' : 'Direct excerpts from the biographical source'}
+                  {language === 'he' ? 'היכרות מתוך המקור הביוגרפי' : 'Introduction from the biographical source'}
                 </p>
               )}
               {report.summary_mode === 'structured' && (
