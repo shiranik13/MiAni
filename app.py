@@ -17,7 +17,8 @@ from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from response_writer import english_name, write_answer, PersonNotEstablished
+from response_writer import (english_name, write_answer, PersonNotEstablished, OFFICE,
+                             CURRENT_OFFICE, office_supported)
 from page_text import fetch_passages, rank_passages, news_passage_bonus
 from retrieval import tokens, contains_phrase, name_quality, bm25_scores, STRONG_NAME
 from person_profiles import person_signal, authority_bonus, generic_people_index
@@ -478,6 +479,8 @@ def profile_excerpts(request, sources, selected):
                 continue
             if sentence.endswith(("...", "…")):
                 continue
+            if OFFICE.search(sentence) and not office_supported(sentence, [], {}):
+                continue
             if not re.search(r"[א-ת]", sentence) and re.search(r"[א-ת]", request.name):
                 continue
             result.append(Claim(text="״" + sentence + "״", source_ids=[source.id],
@@ -633,12 +636,17 @@ def build_report(request: SearchRequest) -> dict:
     try:
         profile_ids = {s.id for s in sources if biography_source(s, [tokens(request.name), tokens(translated)])}
         profile_passages = [(sid, text) for sid, text in selected if sid in profile_ids]
+        current_role_evidence = [(sid, text) for sid, text in selected if OFFICE.search(text)
+                                 and CURRENT_OFFICE.search(text) and any(
+            s.id == sid and s.date_verified and s.published_at and not opinion_source(s)
+            and news_passage_bonus(s.published_at) >= 1.5 for s in sources)]
         # Prefer biographical evidence for the introduction. News stays in its
         # own list and should never turn a single remark into the person's bio.
         background = [(sid, text) for sid, text in selected
                       if any(s.id == sid and not s.is_news and s.person_signal > 0 for s in sources)]
         news_background = [(sid, text) for sid, text in selected if has_biographical_fact(text)]
-        biography = profile_passages or background or news_background or selected
+        biography = (profile_passages + [(sid, text) for sid, text in current_role_evidence
+                     if sid not in profile_ids]) if profile_passages else (background or news_background or selected)
         claims = compose_answer(request, sources, biography, focus="profile") if biography else []
         if not (profile_passages or background or news_background):
             claims = []

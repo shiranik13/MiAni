@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 import httpx
 from pydantic import BaseModel, Field
-from retrieval import tokens
+from retrieval import tokens, name_quality, STRONG_NAME
 
 
 HEBREW = re.compile(r"[א-ת]")
@@ -158,33 +158,59 @@ def is_hebrew(text: str) -> bool:
     return hebrew_letters >= 12 and hebrew_letters * 2 > sum(char.isalpha() for char in text)
 
 
-OFFICE = re.compile(r"ראש הממשלה|ראש ממשלת|שר הביטחון|שרת הביטחון|שר האוצר|שרת האוצר|"
-                    r"ממלא מקום ראש הממשלה|ראש האופוזיציה|יו[״\" ]?ר האופוזיציה|"
-                    r"חבר הכנסת|חברת הכנסת|שר החוץ|שרת החוץ", re.I)
+OFFICE_TITLES = {
+    "prime": r"ראש (?:הממשלה|ממשלת)",
+    "security": r"(?:שר|שרת) הביטחון",
+    "public_security": r"(?:שר|שרת) (?:לביטחון (?:הפנים|לאומי)|הביטחון הלאומי)",
+    "finance": r"(?:שר|שרת) האוצר",
+    "foreign": r"(?:שר|שרת) החוץ",
+    "deputy_prime": r"(?:ממלא מקום|סגן|סגנית) ראש (?:הממשלה|ממשלת)",
+    "opposition": r"ראש האופוזיציה",
+    "knesset": r"(?:חבר|חברת) (?:הכנסת|כנסת)",
+    "party": r"(?:יושב ראש|יושבת ראש|יו[״\" ]?ר) (?:מפלגת|המפלגה)",
+}
+OFFICE = re.compile("|".join(OFFICE_TITLES.values()), re.I)
 PAST_OFFICE = re.compile(r"לשעבר|כיהן|כיהנה|שימש|שימשה|היה|הייתה|היתה|מילא|מילאה")
-CURRENT_OFFICE = re.compile(r"כיום|מכהן|מכהנת|מכהנים|הוא שר|היא שר|הוא ראש|היא ראש|"
+CURRENT_OFFICE = re.compile(r"כיום|מכהן|מכהנת|מכהנים|משמש|משמשת|המשמש|המשמשת|הוא שר|היא שר|הוא ראש|היא ראש|"
                             r"הוא חבר הכנסת|היא חברת הכנסת|ממלא כיום")
 
 
-def office_supported(sentence, citations, by_id):
-    """A title in an undated news excerpt cannot establish a current office."""
-    if not OFFICE.search(sentence) or PAST_OFFICE.search(sentence):
+def office_keys(text):
+    """Do not confuse a deputy's title with the office they deputize for."""
+    found = set()
+    for key in ("deputy_prime", "public_security", "security", "finance", "foreign", "opposition",
+                "knesset", "party", "prime"):
+        pattern = OFFICE_TITLES[key]
+        if re.search(pattern, text):
+            found.add(key)
+            text = re.sub(pattern, " ", text)
+    return found
+
+
+def office_supported(sentence, citations, by_id, name=None):
+    """Current offices need matching, independently dated evidence."""
+    if not OFFICE.search(sentence):
         return True
+    if PAST_OFFICE.search(sentence) and not re.search(r"כיום|מכהן|מכהנת|משמש|משמשת|המשמש", sentence):
+        return True
+    required = office_keys(sentence)
+    supported = set()
     for citation in citations:
         source = by_id[citation.source_id]
         quote = citation.evidence
-        if not OFFICE.search(quote) or not CURRENT_OFFICE.search(quote):
+        if not CURRENT_OFFICE.search(quote) or not source.get("date_verified"):
             continue
-        if source.get("is_profile"):
-            return True
-        if source.get("date_verified") and source.get("published_at"):
+        if name and max(name_quality(tokens(quote), tokens(name)),
+                        name_quality(tokens(source.get("title", "")), tokens(name))) < STRONG_NAME:
+            continue
+        if source.get("published_at"):
             try:
                 age = (datetime.now(timezone.utc) - datetime.fromisoformat(source["published_at"])).days
                 if 0 <= age <= 30:
-                    return True
+                    supported.update(office_keys(quote))
             except (ValueError, TypeError):
                 pass
-    return False
+    return bool(required) and required <= supported
 
 
 def distinct_findings(findings, name):
@@ -400,7 +426,7 @@ def write_answer(name: str, sources: list[dict], model_url: str, model_name: str
         if set(re.findall(r"\d+", sentence)) - set(re.findall(r"\d+", " ".join(source_texts))):
             rejected['numbers'] += 1
             continue
-        if not office_supported(sentence, finding.citations, by_id):
+        if not office_supported(sentence, finding.citations, by_id, name):
             rejected['format'] += 1
             continue
         sentence_key = sentence.casefold().rstrip(".!?")
