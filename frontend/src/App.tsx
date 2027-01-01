@@ -17,6 +17,7 @@ import type {
 } from './types/miani';
 
 const EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
 export default function App() {
   const [busy, setBusy] = useState(false);
@@ -64,7 +65,7 @@ export default function App() {
     const timeout = window.setTimeout(() => controller.abort(), 180000);
 
     try {
-      const response = await fetch('/api/search', {
+      const response = await fetch(`${API_BASE}/api/search`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(request),
