@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: miani-api
+    runtime: docker
+    plan: free
+    branch: main
+    healthCheckPath: /health
+    envVars:
+      - key: CORS_ORIGINS
+        value: https://shiranik13.github.io
+      - key: GROQ_API_KEY
+        sync: false

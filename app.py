@@ -14,6 +14,7 @@ from ddgs import DDGS
 from ddgs.exceptions import DDGSException
 from tldextract import TLDExtract
 from fastapi import FastAPI, HTTPException, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -47,6 +48,14 @@ logging.getLogger("ddgs").setLevel(logging.WARNING)
 domain_parts = TLDExtract(suffix_list_urls=())
 
 app = FastAPI(title="MiAni")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[origin.strip() for origin in os.getenv(
+        "CORS_ORIGINS", "https://shiranik13.github.io"
+    ).split(",") if origin.strip()],
+    allow_methods=["POST"],
+    allow_headers=["Content-Type"],
+)
 app.mount("/static", StaticFiles(directory=FRONTEND / "static", check_dir=False), name="static")
 
 
